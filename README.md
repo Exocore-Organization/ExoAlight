@@ -5,7 +5,9 @@ repository contains the Rust workspace for the native editor, its WebAssembly
 frontend, shared project types, and command-line tools.
 
 The native editor and browser editor share the same Rust UI. The browser build
-renders to WebGL through eframe and is served locally by the app.
+renders to WebGL through eframe and is served locally by the app. Its small
+HTML bootstrap is embedded in the Rust server; generated JavaScript and
+WebAssembly files are built locally and are not tracked in this repository.
 
 ## Features
 
@@ -45,8 +47,9 @@ rustup target add wasm32-unknown-unknown
 cargo run -- server
 ```
 
-Open <http://127.0.0.1:20343/> in a browser. The server binds to loopback
-(`127.0.0.1`) only.
+Open <http://127.0.0.1:20343/> in a browser. The build script generates local
+assets under `app/web/`; that directory is git-ignored. The server binds to
+loopback (`127.0.0.1`) only.
 
 ## Workspace
 

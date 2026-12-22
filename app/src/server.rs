@@ -17,6 +17,63 @@ const DEFAULT_PORT: u16 = 20343;
 const MAX_BODY: usize = 64 * 1024 * 1024;
 const LAYERS_KEY: &str = "exoalign.editor.layers";
 const PLAYHEAD_KEY: &str = "exoalign.editor.playhead_frame";
+const WEB_INDEX: &str = r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ExoAlight Motion Editor</title>
+    <style>
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      #startup-error {
+        position: fixed;
+        inset: 1rem;
+        overflow: auto;
+        color: #fff;
+        background: #241719;
+        padding: 1rem;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <pre id="startup-error" hidden></pre>
+    <script type="module">
+      import init, { WebHandle } from "./pkg/exoalign_app.js";
+
+      try {
+        const wasmUrl = new URL("./pkg/exoalign_app_bg.wasm", import.meta.url);
+        const wasmResponse = await fetch(wasmUrl, { cache: "no-store" });
+        if (!wasmResponse.ok) {
+          throw new Error(`Could not load the Rust editor module: ${wasmResponse.status}`);
+        }
+        await init({ module_or_path: wasmResponse });
+        const app = new WebHandle();
+        await app.start(document.getElementById("canvas"));
+        window.addEventListener("pagehide", () => app.destroy(), { once: true });
+      } catch (error) {
+        const message = document.getElementById("startup-error");
+        message.textContent = `Could not start the Rust editor: ${error}`;
+        message.hidden = false;
+      }
+    </script>
+  </body>
+</html>
+"#;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn root() -> PathBuf {
@@ -943,11 +1000,10 @@ fn content_type(path: &Path) -> &'static str {
 }
 
 fn static_file(route: &str) -> Result<(Vec<u8>, &'static str), String> {
-    let relative = if route == "/" {
-        "index.html"
-    } else {
-        route.trim_start_matches('/')
-    };
+    if route == "/" {
+        return Ok((WEB_INDEX.as_bytes().to_vec(), "text/html; charset=utf-8"));
+    }
+    let relative = route.trim_start_matches('/');
     let relative_path = Path::new(relative);
     if relative_path
         .components()
