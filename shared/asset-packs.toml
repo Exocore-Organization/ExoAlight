@@ -1,0 +1,42 @@
+# Linux packaging policy draft. Source assets remain in ../../shared/assets.
+# This file is a target specification until the Linux app/runtime loader exists.
+
+[core]
+description = "Usable offline editor with all effect definitions and compact static previews."
+include_help = "English root pages and shared help images"
+include_effect_definitions = true
+include_effect_translations = false
+include_all_fonts = false
+font_delivery = "on-demand-with-system-fallback"
+include_emoji_fonts = false
+emoji_fallback = "Linux fontconfig/system emoji"
+include_static_effect_thumbnails = true
+animated_thumbnail_replacement = "first-frame-128px-webp-q70"
+
+[optional.help_languages]
+source = "shared/assets/help/<language>/"
+archive = "deflate"
+install = "on-demand"
+keep_originals_in_source = true
+
+[optional.effect_translations]
+source = "shared/assets/effects/i18n/"
+archive = "deflate"
+install = "on-demand"
+keep_originals_in_source = true
+
+[optional.animated_previews]
+source = "shared/assets/effects/thumb/*.webp"
+install = "on-demand"
+load_when = "effect-detail-or-preview"
+keep_originals_in_source = true
+
+[optional.fonts]
+source = "shared/assets/fonts/"
+install = "on-demand-or-project-open"
+keep_originals_in_source = true
+
+[optional.emoji_fonts]
+source = "shared/assets/emoji/"
+install = "on-demand-if-system-fallback-is-unavailable"
+keep_originals_in_source = true
