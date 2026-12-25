@@ -43,11 +43,18 @@ On Linux, sign in with `gh auth login` or supply a GitHub token with
 a token with input hidden. It uses Bash, curl, jq, unzip, dpkg-deb and
 sha256sum. Keep credentials out of Git and shell history.
 
+If the API rejects a token with HTTP 401, use browser sign-in. On Debian
+install the GitHub CLI with `sudo apt install gh`, then add `--web` to your
+release command. This ignores stale token environment variables for this
+run. Keep your existing SSH key for Git pushes. If an older GitHub CLI
+asks to upload a key that's already registered, choose Skip.
+
 ### Publish a new version
 
 Match the version in `app/Cargo.toml` across the workspace, update the Android
 version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
-Tag the clean main commit locally. For example, use
+Tag the clean main commit locally. The script allows later changes only
+to this guide and the release script itself. For example, use
 `git tag -a v0.2.0 -m "ExoAlight v0.2.0"` if the tag does not yet exist.
 Run the offline preview before publishing.
 
@@ -62,6 +69,12 @@ origin, creates or resumes a GitHub draft, verifies each upload and makes
 the release public. If a branch history change was explicitly agreed on,
 `--lease=OLD_SHA` permits replacing main only at the reviewed remote commit.
 It never forces a tag update.
+
+For Git pushes without API credentials, use `bash scripts/release.sh --ssh-only`.
+This pushes main and the tag and prints a link to the GitHub release form.
+Choose the pushed tag, paste the release notes and attach the APKs, DEBs
+and checksum files manually. You can also run `--publish --web` later
+to finish a release that has not yet been published.
 
 ### Add files to an existing release
 

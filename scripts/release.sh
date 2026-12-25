@@ -10,6 +10,8 @@ tag="v$version"
 dry_run=false
 replace=false
 publish=false
+ssh_only=false
+web=false
 lease=
 
 die() { echo "Error: $*" >&2; exit 1; }
@@ -18,29 +20,53 @@ for arg in "$@"; do
         --dry-run) dry_run=true ;;
         --replace) replace=true ;;
         --publish) publish=true ;;
+        --web) web=true ;;
+        --ssh-only) ssh_only=true ;;
         --lease=*) lease=${arg#*=} ;;
         -h|--help)
-            echo "Usage: bash scripts/release.sh [--dry-run] [--replace] [--publish [--lease=OLD_SHA]]"
+            echo "Usage: bash scripts/release.sh [--dry-run] [--web] [--replace] [--publish | --ssh-only] [--lease=OLD_SHA]"
             echo "Upload all APKs, DEBs and checksums from target/dist to $repo $tag."
             echo "Use --dry-run for an offline preview, --replace to update changed assets."
             echo "--publish pushes main and its tag, then publishes a verified draft."
+            echo "--web signs into GitHub CLI in the browser, ignoring token environment variables."
+            echo "--ssh-only pushes main and its tag without creating a release or uploading files."
             echo "--lease=OLD_SHA permits a history change only at that exact remote commit."
             exit 0 ;;
         *) die "Unknown option $arg. See --help." ;;
     esac
 done
 
+if $ssh_only && { $web || $publish || $replace; }; then
+    die "Use --ssh-only separately from --web, --publish and --replace."
+fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Expected a stable version in app/Cargo.toml."
 push_args=(--atomic)
 if [[ -n "$lease" ]]; then
-    $publish && [[ "$lease" =~ ^[a-f0-9]{7,40}$ ]] || die "Use --lease=OLD_SHA only with --publish."
+    { $publish || $ssh_only; } && [[ "$lease" =~ ^[a-f0-9]{7,40}$ ]] || die "Use --lease=OLD_SHA only with --publish or --ssh-only."
     expected=$(git rev-parse --verify "$lease^{commit}") || die "Unknown or ambiguous lease."
     push_args+=("--force-with-lease=refs/heads/main:$expected")
 fi
-if $publish; then
+push_refs() {
+    git -C "$root" push "${push_args[@]}" origin refs/heads/main:refs/heads/main "refs/tags/$tag:refs/tags/$tag"
+}
+if $publish || $ssh_only; then
     [[ $(git branch --show-current) == main && -z $(git status --porcelain) ]] || die "Publish from a clean main branch."
     [[ $(git remote get-url --push origin) == "git@github.com:$repo.git" ]] || die "Check the origin SSH URL."
-    [[ $(git rev-parse --verify "refs/tags/$tag^{commit}") == "$(git rev-parse HEAD)" ]] || die "Tag $tag must point to main."
+    # Permit publishing fixes after tagging without moving the source tag.
+    git merge-base --is-ancestor "refs/tags/$tag" HEAD &&
+        git diff --quiet "refs/tags/$tag" HEAD -- . ':(exclude)scripts/release.sh' ':(exclude)docs/building.md' ||
+        die "The tagged source for $tag must match main."
+    if $ssh_only; then
+        if $dry_run; then
+            echo "Offline preview only. Would push main and $tag over SSH."
+            exit 0
+        fi
+        push_refs
+        echo "Pushed main and $tag. No release files uploaded."
+        echo "Manual release: https://github.com/$repo/releases/new?tag=$tag"
+        echo "Use docs/releases/$tag.md and attach the installers and checksums in target/dist."
+        exit 0
+    fi
     notes="$root/docs/releases/$tag.md"
     [[ -s "$notes" ]] || die "Missing release notes at $notes."
     setup=false
@@ -115,12 +141,22 @@ if $dry_run; then
 fi
 
 for cmd in curl jq; do command -v "$cmd" >/dev/null || die "Install $cmd first."; done
+if $web; then
+    command -v gh >/dev/null || die "Install GitHub CLI first (Debian: sudo apt install gh), then rerun with --web."
+    # Do not let an expired environment token override the new browser session.
+    unset GH_TOKEN GITHUB_TOKEN
+    login_args=(--hostname github.com --web --git-protocol ssh)
+    if [[ $(gh auth login --help) == *--skip-ssh-key* ]]; then
+        login_args+=(--skip-ssh-key)
+    fi
+    gh auth login "${login_args[@]}" || die "GitHub browser sign-in did not finish."
+fi
 token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
 if [[ -z "$token" ]] && command -v gh >/dev/null; then
     token=$(gh auth token --hostname github.com 2>/dev/null || true)
 fi
-if [[ -z "$token" && -t 0 ]]; then
-    read -rs -p "GitHub token for $repo (Contents: write, hidden): " token
+if [[ -z "$token" && -t 0 ]] && ! $web; then
+    read -rs -p "GitHub API token for $repo (not an SSH key, hidden): " token
     echo
 fi
 [[ -n "$token" && "$token" != *[[:space:]]* ]] ||
@@ -135,9 +171,16 @@ request() {
         curl -q --silent --show-error --fail-with-body --connect-timeout 15 \
             -H @- -H 'Accept: application/vnd.github+json' -X "$method" "$@" "$url"
 }
+status=$(request GET https://api.github.com/user -o /dev/null -w '%{http_code}' 2>/dev/null) || {
+    case "$status" in
+        401) die "GitHub rejected the API token (401). Run again with --web. SSH authenticates Git pushes separately." ;;
+        403) die "GitHub denied API access (403). Check account permissions and organization policies." ;;
+        *) die "Cannot check GitHub API login (HTTP ${status:-unknown}). Check the network." ;;
+    esac
+}
+[[ "$status" == 200 ]] || die "Unexpected GitHub login response (HTTP $status)."
 if $publish; then
     # Listing also finds unpublished drafts after an interrupted upload.
-    request GET https://api.github.com/user >/dev/null || die "Check GitHub login and network."
     releases=$(request GET "$api?per_page=100") || die "Cannot read GitHub releases."
     release=$(jq -ce --arg tag "$tag" '[.[] | select(.tag_name==$tag)] | if length>1 then error("duplicate release") else .[0] // {} end' <<<"$releases")
     if [[ "$release" != '{}' ]]; then
@@ -146,7 +189,7 @@ if $publish; then
         jq -e --rawfile notes "$notes" '.body==$notes' <<<"$release" >/dev/null ||
             die "An existing draft has different release notes. Review it on GitHub."
     fi
-    git -C "$root" push "${push_args[@]}" origin refs/heads/main:refs/heads/main "refs/tags/$tag:refs/tags/$tag"
+    push_refs
     if [[ "$release" == '{}' ]]; then
         payload=$(jq -cn --arg tag "$tag" --rawfile notes "$notes" \
             '{tag_name:$tag, name:("ExoAlight "+$tag), body:$notes, draft:true}')
