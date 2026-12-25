@@ -18,7 +18,7 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 - Debian 13 on amd64. Run `scripts/package-deb.sh` with the Rust build dependencies,
   dpkg-dev and xz-utils. Install the result with
-  `sudo apt install ./target/dist/exoalight_0.1.0-1_amd64.deb`. The app menu entry
+  `sudo apt install ./target/dist/exoalight_0.2.0-1_amd64.deb`. The app menu entry
   is ExoAlight. The CLI is `exoalight`, including `exoalight mcp-stdio`.
 - Windows x64. Run `./scripts/package-exe.ps1` in Visual Studio Developer
   PowerShell with MSVC, Windows SDK and the Rust x86_64-pc-windows-msvc target.
@@ -31,32 +31,46 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 ## Publish to GitHub Releases
 
-Run `bash scripts/release.sh --dry-run` on Linux to check the files and
-generate `target/dist/SHA256SUMS` offline. Review the list carefully. It
-includes **every APK and DEB** in that folder, including debug builds and
-older Debian revisions. The publisher also includes `APK-SHA256SUMS` when
-present. Git backups and unrelated files stay local.
+Build the packages first. Keep only this version’s APKs and DEBs directly in
+`target/dist/`. Older versions can stay under `target/dist/archive/`. The
+publisher picks up both Android variants and all Debian revisions in the
+top-level folder, plus `SHA256SUMS` and the optional `APK-SHA256SUMS`.
+Git bundles and other files stay local.
 
-To attach the listed files to the existing ExoAlight release, run
+On Linux, sign in with `gh auth login` or supply a GitHub token with
+**Contents** read and write access to this repository. The script tries
+`GH_TOKEN`, `GITHUB_TOKEN` and the GitHub CLI login, then prompts for
+a token with input hidden. It uses Bash, curl, jq, unzip, dpkg-deb and
+sha256sum. Keep credentials out of Git and shell history.
+
+### Publish a new version
+
+Match the version in `app/Cargo.toml` across the workspace, update the Android
+version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
+Tag the clean main commit locally. For example, use
+`git tag -a v0.2.0 -m "ExoAlight v0.2.0"` if the tag does not yet exist.
+Run the offline preview before publishing.
 
 ```sh
-bash scripts/release.sh
+bash scripts/release.sh --publish --dry-run
+bash scripts/release.sh --publish
 ```
 
-The script uses Bash, curl, jq, unzip, dpkg-deb and sha256sum. It reads
-`GH_TOKEN`, `GITHUB_TOKEN` or the active GitHub CLI login. Otherwise it
-prompts for a token without displaying it. Give the token **Contents**
-read and write access to this repository. SSH for Git pushes is separate.
+Publishing checks the package versions with the local Android build tools
+and dpkg. It pushes main and the tag together via the repository’s SSH
+origin, creates or resumes a GitHub draft, verifies each upload and makes
+the release public. If a branch history change was explicitly agreed on,
+`--lease=OLD_SHA` permits replacing main only at the reviewed remote commit.
+It never forces a tag update.
 
-The version in `app/Cargo.toml` selects the release, for example `v0.1.0`.
-The upload leaves the tag, source archives and release notes unchanged.
-For a new version, publish its tag and release on GitHub first.
+### Add files to an existing release
 
-Rerunning skips files that already have the same SHA-256 digest on GitHub. If a filename already exists with
-different contents, review it before running `bash scripts/release.sh --replace`.
-The script uploads and verifies each replacement before swapping the names.
-If interrupted, inspect any `.pending-` or `.previous-` files on the release
-before retrying.
+Run `bash scripts/release.sh --dry-run` for a local preview, then
+`bash scripts/release.sh` to upload. This mode leaves the tag and notes
+unchanged. Reruns skip identical assets. For a filename with different
+contents, review it before using `--replace`. The script verifies the new
+file before swapping names. After an interruption, inspect any
+`.pending-` or `.previous-` files on GitHub before retrying.
 
 ## Android builds
 
@@ -104,7 +118,7 @@ The master icon is `app/assets/brand/exoalight.svg`. Regenerate PNG, ICO and
 Android resources with `python3 scripts/icons.py` (PyGObject, GdkPixbuf,
 librsvg and Pillow), then run `python3 scripts/check-icons.py`.
 The generated assets are included so normal builds don't need Python.
-Use `python3 scripts/check-deb.py target/dist/exoalight_0.1.0-1_amd64.deb`
+Use `python3 scripts/check-deb.py target/dist/exoalight_0.2.0-1_amd64.deb`
 with GTK 3 and PyGObject to test desktop launch metadata and PNG lookup
 with SVG disabled. The check unpacks the package in a temporary directory.
 

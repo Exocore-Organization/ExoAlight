@@ -1,41 +1,93 @@
 #!/usr/bin/env bash
-# Attach the local Android and Debian builds to an existing ExoAlight release.
+# Upload packages, or publish a tagged version after verifying its downloads.
 set +x
 set -euo pipefail
 cd "$(dirname "$0")/.."
+root=$PWD
 repo=Exocore-Organization/ExoAlight
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml)
 tag="v$version"
 dry_run=false
 replace=false
+publish=false
+lease=
 
 die() { echo "Error: $*" >&2; exit 1; }
 for arg in "$@"; do
     case "$arg" in
         --dry-run) dry_run=true ;;
         --replace) replace=true ;;
+        --publish) publish=true ;;
+        --lease=*) lease=${arg#*=} ;;
         -h|--help)
-            echo "Usage: bash scripts/release.sh [--dry-run] [--replace]"
+            echo "Usage: bash scripts/release.sh [--dry-run] [--replace] [--publish [--lease=OLD_SHA]]"
             echo "Upload all APKs, DEBs and checksums from target/dist to $repo $tag."
             echo "Use --dry-run for an offline preview, --replace to update changed assets."
+            echo "--publish pushes main and its tag, then publishes a verified draft."
+            echo "--lease=OLD_SHA permits a history change only at that exact remote commit."
             exit 0 ;;
         *) die "Unknown option $arg. See --help." ;;
     esac
 done
 
-[[ -n "$version" ]] || die "Missing version in app/Cargo.toml."
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Expected a stable version in app/Cargo.toml."
+push_args=(--atomic)
+if [[ -n "$lease" ]]; then
+    $publish && [[ "$lease" =~ ^[a-f0-9]{7,40}$ ]] || die "Use --lease=OLD_SHA only with --publish."
+    expected=$(git rev-parse --verify "$lease^{commit}") || die "Unknown or ambiguous lease."
+    push_args+=("--force-with-lease=refs/heads/main:$expected")
+fi
+if $publish; then
+    [[ $(git branch --show-current) == main && -z $(git status --porcelain) ]] || die "Publish from a clean main branch."
+    [[ $(git remote get-url --push origin) == "git@github.com:$repo.git" ]] || die "Check the origin SSH URL."
+    [[ $(git rev-parse --verify "refs/tags/$tag^{commit}") == "$(git rev-parse HEAD)" ]] || die "Tag $tag must point to main."
+    notes="$root/docs/releases/$tag.md"
+    [[ -s "$notes" ]] || die "Missing release notes at $notes."
+    setup=false
+    source scripts/android-tools.sh
+    tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
+    aapt="$tools/aapt2"
+    [[ -x "$aapt" ]] || die "Install Android build-tools first."
+fi
 cd target/dist || die "Build the APK and DEB packages first."
 shopt -s nullglob
 apks=(*.apk)
 debs=(*.deb)
 (( ${#apks[@]} && ${#debs[@]} )) || die "Expected both APK and DEB files in target/dist."
 files=("${apks[@]}" "${debs[@]}")
+if $publish; then
+    for required in ExoAlight-arm64-{release,debug}.apk APK-SHA256SUMS; do
+        [[ -f "$required" ]] || die "Missing $required. Run scripts/package-apk.sh."
+    done
+fi
 for file in "${files[@]}"; do
     [[ "$file" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && -f "$file" && ! -L "$file" && -s "$file" ]] ||
         die "Unsafe or empty package: $file"
     case "$file" in
-        *.apk) unzip -tqq "$file" || die "Invalid APK: $file" ;;
-        *.deb) dpkg-deb --info "$file" >/dev/null || die "Invalid DEB: $file" ;;
+        *.apk)
+            unzip -tqq "$file" || die "Invalid APK: $file"
+            if $publish; then
+                info=$("$aapt" dump badging "$file")
+                package=org.exocore.exoalight
+                case "$file" in
+                    ExoAlight-arm64-release.apk) package+=.release; apk_version=$version ;;
+                    ExoAlight-arm64-debug.apk) apk_version=$version-debug ;;
+                    *) die "Unexpected APK: $file" ;;
+                esac
+                [[ "$info" == *"package: name='$package'"* && "$info" == *"versionName='$apk_version'"* ]] ||
+                    die "$file has the wrong package or version."
+                cert=$("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED verify --print-certs "$file")
+                if [[ "$apk_version" == "$version" ]]; then
+                    grep -Fxq "Signer #1 certificate SHA-256 digest: $(cat "$root/packaging/android/release-cert.sha256")" <<<"$cert" ||
+                        die "Unexpected signing identity for $file."
+                fi
+            fi ;;
+        *.deb)
+            deb_version=$(dpkg-deb -f "$file" Version) || die "Invalid DEB: $file"
+            if $publish; then
+                [[ $(dpkg-deb -f "$file" Package) == exoalight && ( "$deb_version" == "$version" || "$deb_version" == "$version-"* ) ]] ||
+                    die "$file has the wrong package or version."
+            fi ;;
     esac
 done
 
@@ -53,6 +105,10 @@ files+=(SHA256SUMS)
 page="https://github.com/$repo/releases/tag/$tag"
 echo "Release: $page"
 printf '  %s\n' "${files[@]}"
+if $publish; then
+    echo "Push main and $tag, then publish verified assets."
+    if [[ -n "$lease" ]]; then echo "Permit rewriting main only at $expected."; fi
+fi
 if $dry_run; then
     echo "Offline preview only. No GitHub changes."
     exit 0
@@ -79,16 +135,37 @@ request() {
         curl -q --silent --show-error --fail-with-body --connect-timeout 15 \
             -H @- -H 'Accept: application/vnd.github+json' -X "$method" "$@" "$url"
 }
-release=$(request GET "$api/tags/$tag") || die "Cannot read $page. Check the network, token and release."
-id=$(jq -er --arg tag "$tag" 'select(.tag_name==$tag and (.draft|not) and (.immutable|not)) | .id | numbers' <<<"$release") ||
-    die "Expected a published, editable release for $tag."
+if $publish; then
+    # Listing also finds unpublished drafts after an interrupted upload.
+    request GET https://api.github.com/user >/dev/null || die "Check GitHub login and network."
+    releases=$(request GET "$api?per_page=100") || die "Cannot read GitHub releases."
+    release=$(jq -ce --arg tag "$tag" '[.[] | select(.tag_name==$tag)] | if length>1 then error("duplicate release") else .[0] // {} end' <<<"$releases")
+    if [[ "$release" != '{}' ]]; then
+        jq -e '.draft and (.immutable|not)' <<<"$release" >/dev/null ||
+            die "$tag is already published. Omit --publish to check its downloads."
+        jq -e --rawfile notes "$notes" '.body==$notes' <<<"$release" >/dev/null ||
+            die "An existing draft has different release notes. Review it on GitHub."
+    fi
+    git -C "$root" push "${push_args[@]}" origin refs/heads/main:refs/heads/main "refs/tags/$tag:refs/tags/$tag"
+    if [[ "$release" == '{}' ]]; then
+        payload=$(jq -cn --arg tag "$tag" --rawfile notes "$notes" \
+            '{tag_name:$tag, name:("ExoAlight "+$tag), body:$notes, draft:true}')
+        release=$(request POST "$api" -H 'Content-Type: application/json' --data "$payload") ||
+            die "Could not create the draft for $tag."
+    fi
+else
+    release=$(request GET "$api/tags/$tag") || die "Cannot read $page. Check the network, token and release."
+fi
+id=$(jq -er --arg tag "$tag" --argjson draft "$publish" \
+    'select(.tag_name==$tag and .draft==$draft and (.immutable|not)) | .id | numbers' <<<"$release") ||
+    die "Unexpected or immutable release for $tag."
 upload="https://uploads.github.com/repos/$repo/releases/$id/assets"
 rename_asset() {
     request PATCH "$api/assets/$1" -H 'Content-Type: application/json' \
         --data "$(jq -cn --arg name "$2" '{name:$name}')" >/dev/null
 }
 
-# Preflight all name conflicts before any remote writes.
+# Preflight all name conflicts before any asset uploads.
 declare -A existing hashes
 pending=()
 for file in "${files[@]}"; do
@@ -127,4 +204,20 @@ for file in "${pending[@]}"; do
         request DELETE "$api/assets/$previous" >/dev/null || die "Updated $file. Could not remove $backup."
     fi
 done
+if $publish; then
+    # Re-read the whole draft to catch interrupted replacements or unexpected assets.
+    draft=$(request GET "$api/$id") || die "Cannot verify the draft."
+    jq -e --arg tag "$tag" --argjson count "${#files[@]}" \
+        '.draft and .tag_name==$tag and (.assets|length)==$count' <<<"$draft" >/dev/null ||
+        die "Unexpected draft contents. Review the release on GitHub."
+    for file in "${files[@]}"; do
+        jq -e --arg name "$file" --arg digest "${hashes[$file]}" \
+            'any(.assets[]; .name==$name and .state=="uploaded" and .digest==$digest)' <<<"$draft" >/dev/null ||
+            die "Cannot verify $file in the draft."
+    done
+    result=$(request PATCH "$api/$id" -H 'Content-Type: application/json' \
+        --data '{"draft":false,"prerelease":false,"make_latest":"true"}') || die "Could not publish $tag."
+    jq -e --arg tag "$tag" '.tag_name==$tag and .draft==false' <<<"$result" >/dev/null ||
+        die "Could not confirm publication of $tag."
+fi
 echo "Release assets verified: $page"
