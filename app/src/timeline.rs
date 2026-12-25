@@ -80,31 +80,139 @@ fn seek_pixels(ui: &egui::Ui, s: &mut EditorState, frame: i64, dx: f32, rate: f3
     ui.ctx().request_repaint();
 }
 
-// Lock the gesture to its initial axis. A vertical swipe must never turn
-// into a seek when the pointer later crosses a clip or leaves the viewport.
-fn scrub_drag(ui: &egui::Ui, s: &mut EditorState, r: &egui::Response, rate: f32, horizontal: bool) {
-    let anchor = r.id.with("frame-anchor");
-    if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-        ui.data_mut(|d| d.remove::<(f32, i64)>(anchor));
-    }
-    if r.drag_started() {
-        let start = ui
-            .input(|i| i.pointer.press_origin())
-            .filter(|_| horizontal);
-        ui.data_mut(|d| {
-            d.remove::<(f32, i64)>(anchor);
-            if let Some(pos) = start {
-                d.insert_temp(anchor, (pos.x, s.frame(s.playhead_sec)));
+// Keep the rendered timeline under the finger between frame boundaries. Only
+// the rounded frame reaches the composition, timecode and project snapshot.
+#[derive(Clone, Copy)]
+struct Scrub {
+    press: Pos2,
+    frame: i64,
+    active: bool,
+}
+
+fn scrub_drag(ui: &egui::Ui, s: &mut EditorState, r: &egui::Response, rate: f32, ruler: bool) {
+    let id = r.id.with("frame-anchor");
+    let (pressed, down, released) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+        )
+    });
+    if pressed {
+        ui.data_mut(|d| d.remove::<Scrub>(id));
+        if r.is_pointer_button_down_on() {
+            if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        id,
+                        Scrub {
+                            press,
+                            frame: s.frame(s.playhead_sec),
+                            active: false,
+                        },
+                    )
+                });
             }
-        });
-    }
-    if r.dragged() || r.drag_stopped() {
-        if let (Some(pos), Some((x, frame))) = (
-            r.interact_pointer_pos(),
-            ui.data(|d| d.get_temp::<(f32, i64)>(anchor)),
-        ) {
-            seek_pixels(ui, s, frame, x - pos.x, rate);
         }
+    }
+    let Some(mut anchor) = ui.data(|d| d.get_temp::<Scrub>(id)) else {
+        return;
+    };
+    // Touch backends can deliver a final move, release and PointerGone in
+    // one pass. The release coordinates are authoritative in that case.
+    let (cancel, pos) = ui.input(|i| {
+        let end = released
+            .then(|| {
+                i.events.iter().rev().find_map(|e| match e {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                })
+            })
+            .flatten();
+        (
+            gesture_canceled(i),
+            end.or_else(|| i.pointer.interact_pos()),
+        )
+    });
+    if !down || cancel {
+        ui.data_mut(|d| d.remove::<Scrub>(id));
+    }
+    let Some(pos) = pos.filter(|_| !cancel) else {
+        return;
+    };
+    let delta = pos - anchor.press;
+    if !anchor.active {
+        if !(r.dragged() || r.drag_stopped() || (released && delta.length() > 6.)) {
+            return;
+        }
+        if !ruler && delta.y.abs() > delta.x.abs() {
+            ui.data_mut(|d| d.remove::<Scrub>(id));
+            return;
+        }
+        anchor.active = true;
+        if down {
+            ui.data_mut(|d| d.insert_temp(id, anchor));
+        }
+    }
+    let fps = f64::from(s.fps());
+    let frame = (anchor.frame as f64 - f64::from(delta.x) * fps / f64::from(rate))
+        .clamp(0., f64::from(s.duration_sec) * fps);
+    s.seek_frame(frame.round() as i64);
+    s.timeline_offset_sec = if down {
+        (frame / fps) as f32 - s.playhead_sec
+    } else {
+        0.
+    };
+}
+
+pub(crate) fn origin(state: &EditorState, center: f32, rate: f32) -> f32 {
+    center - (state.playhead_sec + state.timeline_offset_sec) * rate
+}
+
+// Only emit ticks in the visible range of the composition. Spare project
+// duration remains seekable, even past the last clip in the current group.
+pub(crate) fn draw_ticks(
+    paint: &egui::Painter,
+    ruler: Rect,
+    start: f32,
+    rate: f32,
+    state: &EditorState,
+) {
+    let fps = state.fps().max(1.);
+    let second = fps.round() as i64;
+    let half = (second / 2).max(1);
+    let px = rate / fps;
+    let stride = (2.7 / px).ceil().max(1.) as i64;
+    let first = (((ruler.left() - start) / px).ceil() as i64).max(0);
+    let end = state
+        .active_layers()
+        .iter()
+        .map(|layer| layer.end_sec)
+        .reduce(f32::max)
+        .unwrap_or(state.duration_sec)
+        .min(state.duration_sec);
+    let last = (((ruler.right() - start) / px).floor() as i64).min(state.frame(end));
+    let color = theme::palette().text_muted;
+    for frame in first..=last {
+        let height = if frame % second == 0 {
+            17.
+        } else if frame % second == half {
+            11.
+        } else if frame % stride == 0 {
+            5.
+        } else {
+            continue;
+        };
+        paint.vline(
+            start + frame as f32 * px,
+            ruler.top()..=ruler.top() + height,
+            Stroke::new(0.8, color.gamma_multiply(0.54)),
+        );
     }
 }
 
@@ -126,7 +234,7 @@ pub(crate) fn track_surface(
         Sense::click_and_drag(),
     );
     if s.timeline_drag_start.is_none() && !s.holding_track() {
-        scrub_drag(ui, s, &r, rate, !vertical(&r));
+        scrub_drag(ui, s, &r, rate, false);
     }
     r
 }
@@ -149,6 +257,9 @@ fn gesture_canceled(i: &egui::InputState) -> bool {
 }
 
 pub(crate) fn update_drag(ctx: &egui::Context, s: &mut EditorState) {
+    if !s.playing {
+        s.timeline_offset_sec = 0.;
+    }
     let Some(drag) = &s.timeline_drag_start else {
         return;
     };
@@ -403,21 +514,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         Sense::click_and_drag(),
     );
     scrub_ruler(ui, state, &scrub, badge, rate, false);
-    let start = play_x - state.playhead_sec * rate;
-    let ticks = rate / 10.;
-    for i in 0..=(ruler.width() / ticks) as usize {
-        let x = left + (start - left).rem_euclid(ticks) + i as f32 * ticks;
-        let h = if ((x - start) / ticks).round() as i32 % 5 == 0 {
-            10.
-        } else {
-            5.
-        };
-        painter.vline(
-            x,
-            ruler.top()..=ruler.top() + h,
-            Stroke::new(1., palette.text_dim.gamma_multiply(0.65)),
-        );
-    }
+    let start = origin(state, play_x, rate);
+    draw_ticks(&painter, ruler, start, rate, state);
     let x_at = |time: f32| start + time * rate;
     for &time in &state.markers {
         let x = x_at(time);
@@ -626,6 +724,13 @@ fn row_hold(response: &egui::Response) -> bool {
     false
 }
 
+fn paint_grip(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    for y in [-3., 0., 3.] {
+        p.hline(c.x - 4. ..=c.x + 4., c.y + y, Stroke::new(1., color));
+    }
+}
+
 pub(crate) fn draw_layers(
     ui: &mut egui::Ui,
     state: &mut EditorState,
@@ -637,6 +742,7 @@ pub(crate) fn draw_layers(
     let p = theme::palette();
     let mut event = None;
     let mut drop_target = None;
+    let stacked = crate::mobile::stacked(ui.ctx().content_rect().size());
     let background_tapped = surface.clicked() && crate::mobile::can_dismiss_panel(ui, state);
     let count = state.active_layers().len();
     let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -783,11 +889,25 @@ pub(crate) fn draw_layers(
                 let id = track_id.with(&layer.id);
                 let selected = state.selected_ids.contains(&layer.id);
                 let pill = Rect::from_min_max(
-                    Pos2::new(row.left() + 8.0, cy - 10.0),
-                    Pos2::new(ruler.left() - 6.0, cy + 10.0),
+                    Pos2::new(
+                        if stacked {
+                            row.left() - 9.
+                        } else {
+                            row.left() + 8.
+                        },
+                        cy - if stacked { 12. } else { 10. },
+                    ),
+                    Pos2::new(
+                        if stacked {
+                            ruler.left()
+                        } else {
+                            ruler.left() - 6.
+                        },
+                        cy + if stacked { 12. } else { 10. },
+                    ),
                 );
                 let eye = Rect::from_center_size(
-                    pill.left_center() + Vec2::new(14.0, 0.0),
+                    pill.left_center() + Vec2::new(if stacked { 26. } else { 14. }, 0.0),
                     Vec2::new(26.0, 20.0),
                 );
                 let paint = ui.painter_at(row);
@@ -819,7 +939,11 @@ pub(crate) fn draw_layers(
                     widgets::paint_icon(
                         &paint,
                         Icon::Eye,
-                        eye.shrink2(Vec2::new(8.0, 4.0)),
+                        eye.shrink2(if stacked {
+                            Vec2::new(3., 1.)
+                        } else {
+                            Vec2::new(8.0, 4.0)
+                        }),
                         if layer.visible {
                             p.text_muted
                         } else {
@@ -836,8 +960,12 @@ pub(crate) fn draw_layers(
                         );
                     }
                     let thumb = Rect::from_center_size(
-                        pill.right_center() - Vec2::new(16.0, 0.0),
-                        Vec2::new(18.0, 14.0),
+                        pill.right_center() - Vec2::new(if stacked { 18. } else { 16. }, 0.0),
+                        if stacked {
+                            Vec2::splat(16.)
+                        } else {
+                            Vec2::new(18.0, 14.0)
+                        },
                     );
                     if let Some((texture, _)) = state.image_previews.get(&layer.id) {
                         paint.image(
@@ -923,18 +1051,36 @@ pub(crate) fn draw_layers(
                     ruler.left()
                         + ruler.width() * (t / state.duration_sec.max(0.001)).clamp(0.0, 1.0)
                 };
-                let mut clip = Rect::from_min_max(
-                    Pos2::new(x(layer.start_sec), cy - 10.0),
-                    Pos2::new(x(layer.end_sec), cy + 10.0),
-                );
-                if scroll.is_some() {
-                    if clip.right() < ruler.left() || clip.left() > ruler.right() {
-                        continue;
+                // Keep the true clip origin for everything that travels with
+                // the layer. Clip only painting and pointer targets to the viewport.
+                let left = x(layer.start_sec);
+                let right = x(layer.end_sec).max(left + 1.);
+                let half = if stacked { 11.5 } else { 10. };
+                let full =
+                    Rect::from_min_max(Pos2::new(left, cy - half), Pos2::new(right, cy + half));
+                let visible = Rect::from_x_y_ranges(ruler.x_range(), row.y_range());
+                let clip = full.intersect(visible);
+                let focus = selected && !state.is_multi();
+                let grip = stacked && !focus && !state.editing_keys() && !layer.is_group;
+                let grip_rect =
+                    Rect::from_center_size(row.right_center() - Vec2::X * 13., Vec2::new(26., 24.));
+                if grip {
+                    let handle = ui
+                        .interact(grip_rect, id.with("grip"), Sense::click_and_drag())
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text("Drag to reorder");
+                    if !holding && (handle.drag_started() || row_hold(&handle)) {
+                        event = Some((index, RowAction::Reorder));
+                    } else if handle.clicked() {
+                        event = Some((index, RowAction::Pick));
                     }
-                    clip.min.x = clip.min.x.max(ruler.left());
-                    clip.max.x = clip.max.x.min(ruler.right());
+                    if !clip.is_positive() {
+                        paint_grip(&paint, grip_rect, p.text_muted);
+                    }
                 }
-                clip.max.x = clip.max.x.max(clip.left() + 1.0).min(ruler.right());
+                if !clip.is_positive() {
+                    continue;
+                }
                 let (base, band) = if layer.is_group {
                     match layer.group_mode {
                         GroupMode::Normal => (
@@ -955,11 +1101,13 @@ pub(crate) fn draw_layers(
                 } else if crate::audio::is_audio(layer) {
                     (layer.color32(), Some(Color32::from_white_alpha(18)))
                 } else if layer.kind == LayerKind::Shape && layer.fill_mode == FillMode::Solid {
-                    (layer.color32(), None)
+                    (
+                        Color32::from_rgb(13, 199, 196),
+                        Some(Color32::from_black_alpha(10)),
+                    )
                 } else {
                     (layer.kind.timeline_color(), None)
                 };
-                let focus = selected && !state.is_multi();
                 let base = match layer.kind {
                     LayerKind::Shape if layer.vector.is_some() => Color32::from_rgb(67, 188, 230),
                     LayerKind::Text => Color32::from_rgb(231, 169, 56),
@@ -973,23 +1121,28 @@ pub(crate) fn draw_layers(
                     .unwrap_or(base);
                 let band = band.or_else(|| focus.then(|| Color32::from_white_alpha(18)));
                 let opacity = if layer.visible { 1.0 } else { 0.43 };
-                paint.rect_filled(clip, 4.0, base.gamma_multiply(opacity));
                 let cp = ui.painter_at(clip);
+                // Bound the submitted geometry even for hour-long layers. A
+                // hidden edge must not produce a rounded cap on the viewport.
+                let shape = full.intersect(visible.expand2(Vec2::new(5., 0.)));
+                cp.rect_filled(shape, 2.5, base.gamma_multiply(opacity));
                 if let Some(band) = band {
-                    let mut xx = clip.left() + 10.0;
+                    let period = if stacked { 12. } else { 18. };
+                    let mut xx =
+                        clip.left() - (clip.left() - left).rem_euclid(period) + period * 0.5;
                     while xx < clip.right() {
                         cp.rect_filled(
                             Rect::from_min_size(
                                 Pos2::new(xx, clip.top()),
-                                Vec2::new(8.0, clip.height()),
+                                Vec2::new(period * 0.5, clip.height()),
                             ),
                             0.0,
                             band.gamma_multiply(opacity),
                         );
-                        xx += 18.0;
+                        xx += period;
                     }
                 } else if layer.fill_mode == FillMode::Gradient {
-                    crate::inspector::paint_gradient_stops(&cp, clip, &layer.gradient_stops);
+                    crate::inspector::paint_gradient_stops(&cp, full, &layer.gradient_stops);
                 }
                 if let Some((peaks, offset, rate)) = crate::audio::waveform(&state.project, layer) {
                     let clock = crate::audio::SourceClock::new(layer);
@@ -1017,9 +1170,9 @@ pub(crate) fn draw_layers(
                     }
                 }
                 if selected {
-                    paint.rect_stroke(
-                        clip,
-                        4.0,
+                    cp.rect_stroke(
+                        shape,
+                        2.5,
                         Stroke::new(1.5, p.text),
                         egui::StrokeKind::Inside,
                     );
@@ -1073,6 +1226,18 @@ pub(crate) fn draw_layers(
                     }
                 }
                 let mut target = clip;
+                if grip {
+                    paint_grip(
+                        &paint,
+                        grip_rect,
+                        if clip.contains(grip_rect.center()) {
+                            Color32::from_black_alpha(130)
+                        } else {
+                            p.text_muted
+                        },
+                    );
+                    target.max.x = target.right().min(grip_rect.left()).max(target.left());
+                }
                 if layer.is_group && clip.width() >= 58. {
                     let edit = Rect::from_center_size(
                         clip.right_center() - Vec2::new(23.0, 0.0),
@@ -1104,7 +1269,7 @@ pub(crate) fn draw_layers(
                 }
                 let camera = layer.kind == LayerKind::Camera && !focus;
                 if camera {
-                    let block = Rect::from_min_size(clip.min, Vec2::splat(20.0));
+                    let block = Rect::from_min_size(full.min, Vec2::splat(20.0));
                     cp.rect_filled(block, 3.0, Color32::WHITE);
                     cp.text(
                         block.center(),
@@ -1121,9 +1286,9 @@ pub(crate) fn draw_layers(
                 }
                 let count = enabled_effects(layer);
                 let mut label_offset = 0.;
-                if count > 0 && target.width() > 32. {
+                if count > 0 && full.width() > 32. {
                     let badge = Rect::from_min_size(
-                        target.left_center() + Vec2::new(3., -7.),
+                        full.left_center() + Vec2::new(3., -7.),
                         Vec2::new(29., 14.),
                     );
                     cp.rect_filled(badge, 3., Color32::from_black_alpha(132));
@@ -1150,23 +1315,43 @@ pub(crate) fn draw_layers(
                 let bright = u32::from(base.r()) * 299
                     + u32::from(base.g()) * 587
                     + u32::from(base.b()) * 114
-                    > 165000;
+                    > 145000;
                 if crate::audio::is_audio(layer) {
-                    let max_x = (target.left() + label.chars().count() as f32 * 6. + 12.)
-                        .min(target.right());
-                    cp.rect_filled(
-                        Rect::from_min_max(target.min, Pos2::new(max_x, target.bottom())),
-                        3.,
-                        Color32::from_black_alpha(100),
-                    );
+                    let max_x =
+                        (full.left() + label.chars().count() as f32 * 6. + 12.).min(target.right());
+                    if max_x > clip.left() {
+                        cp.rect_filled(
+                            Rect::from_min_max(clip.min, Pos2::new(max_x, clip.bottom())),
+                            3.,
+                            Color32::from_black_alpha(100),
+                        );
+                    }
                 }
                 ui.painter_at(target).text(
-                    target.left_center()
-                        + Vec2::new(label_offset + if camera { 26.0 } else { 7.0 }, 0.0),
+                    full.left_center()
+                        + Vec2::new(
+                            label_offset
+                                + if camera {
+                                    26.
+                                } else if stacked {
+                                    14.
+                                } else {
+                                    7.
+                                },
+                            0.,
+                        ),
                     Align2::LEFT_CENTER,
                     label,
-                    theme::font_semibold(10.0),
-                    if bright { p.ink } else { Color32::WHITE },
+                    if stacked {
+                        theme::font_regular(11.5)
+                    } else {
+                        theme::font_semibold(10.)
+                    },
+                    if bright && !crate::audio::is_audio(layer) {
+                        Color32::from_rgb(11, 29, 38)
+                    } else {
+                        Color32::WHITE
+                    },
                 );
                 let r = ui
                     .interact(

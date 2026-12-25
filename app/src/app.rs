@@ -3094,8 +3094,10 @@ impl MotionApp {
             if next != state.playhead_sec {
                 state.seek(next);
             }
+            if state.playing {
+                state.timeline_offset_sec = self.sound.subframe();
+            }
         }
-        self.videos.update(ctx, state);
         if state.dirty && !self.project_name.trim().is_empty() {
             state.project.title = self.project_name.trim().to_owned();
         }
@@ -3700,13 +3702,14 @@ impl MotionApp {
             .frame(egui::Frame::NONE)
             .show(root_ui, |ui| {
                 if mobile_layout {
-                    crate::mobile::workspace(ui, state)
+                    crate::mobile::workspace(ui, state, &mut self.videos)
                 } else {
+                    self.videos.update(ctx, state);
                     viewport::draw(ui, state)
                 }
             });
         if state.playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            ctx.request_repaint();
         }
         if let Some(action) =
             self.composition
@@ -4929,13 +4932,13 @@ mod editor_checks {
         for _ in 0..3 {
             render_size(&ctx, &mut app, size, vec![]);
         }
-        for (cap, delta) in [("›", 36.), ("‹", 36.)] {
+        for (cap, delta) in [("›", 50.), ("‹", 50.)] {
             let from = phone_label(&ctx, &mut app, size, cap);
             phone_gesture(&ctx, &mut app, size, from, from + Vec2::X * delta);
         }
         let s = app.editor.as_ref().unwrap();
         assert_eq!((s.layers[0].start_sec, s.layers[0].end_sec), (0.5, 2.));
-        for (from, to, code) in [(300., 120., "00:02:30"), (120., 228., "00:01:00")] {
+        for (from, to, code) in [(300., 50., "00:02:30"), (50., 200., "00:01:00")] {
             let time = app.editor.as_ref().unwrap().timecode();
             let y = phone_label(&ctx, &mut app, size, &time).y;
             phone_gesture(&ctx, &mut app, size, egui::pos2(from, y), egui::pos2(to, y));
@@ -4972,7 +4975,7 @@ mod editor_checks {
             .center()
             .y;
         let start = egui::pos2(220., y);
-        phone_gesture(&ctx, &mut app, size, start, start + Vec2::X * 72.);
+        phone_gesture(&ctx, &mut app, size, start, start + Vec2::X * 100.);
         let st = app.editor.as_mut().unwrap();
         assert_eq!(st.undo_stack.len(), history + 1);
         assert_eq!(st.layers[0].start_sec, 1.);
@@ -5305,7 +5308,7 @@ mod editor_checks {
         assert_eq!(app.editor.as_ref().unwrap().undo_stack.len(), history + 1);
         let row = phone_label(&ctx, &mut app, size, "Rectangle 1");
         let at = egui::pos2(133., row.y);
-        phone_gesture(&ctx, &mut app, size, at, at + Vec2::X * 25.8);
+        phone_gesture(&ctx, &mut app, size, at, at + Vec2::X * (size.x / 3.6 / 2.));
         assert_eq!(frames(&app), [35, 95, 120]);
         let state = app.editor.as_mut().unwrap();
         assert_eq!(state.layers[0].start_sec, 0.);

@@ -114,10 +114,11 @@ pub(crate) fn panel_background_tapped(ui: &mut egui::Ui, state: &EditorState, ar
             .clicked()
 }
 
-pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState) {
+pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState, videos: &mut crate::media::Videos) {
     let area = ui.available_rect_before_wrap();
     let dock = state.inspector_open && !state.is_multi();
     if crate::text_tool::editing(state) {
+        videos.update(ui.ctx(), state);
         if ui.input(|i| {
             i.pointer.any_pressed() || (!i.pointer.any_down() && !i.pointer.any_released())
         }) {
@@ -127,6 +128,7 @@ pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState) {
         return;
     }
     if dock && state.tab == InspectorTab::Browser {
+        videos.update(ui.ctx(), state);
         inspector::draw(ui, state);
         return;
     }
@@ -146,16 +148,19 @@ pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState) {
     }
 
     let dismiss = panel_background_tapped(ui, state, stage);
-    let mut section = |id, rect: Rect, draw: fn(&mut egui::Ui, &mut EditorState)| {
-        ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(rect), |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            draw(ui, state);
-        });
-    };
-    section("tracks", tracks, transport);
-    section("preview", stage, viewport::draw);
+    let ctx = ui.ctx().clone();
+    let mut section =
+        |id, rect: Rect, state: &mut EditorState, draw: fn(&mut egui::Ui, &mut EditorState)| {
+            ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(rect), |ui| {
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                draw(ui, state);
+            });
+        };
+    section("tracks", tracks, state, transport);
+    videos.update(&ctx, state);
+    section("preview", stage, state, viewport::draw);
     if dock && !expanding {
-        section("tools", tools, inspector::draw);
+        section("tools", tools, state, inspector::draw);
     }
     if dismiss {
         state.select_layer(None);
@@ -240,13 +245,13 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
                 + if focused {
                     (panel.height() - bar_height - 30.).clamp(30., 40.)
                 } else {
-                    32.
+                    38.
                 },
         ),
     );
-    let pixels_per_sec = (panel.width() / 5.).clamp(45., 100.);
+    let pixels_per_sec = (panel.width() / 3.6).clamp(64., 110.);
     let scrub = ui.interact(ruler, ui.scope_id().with("scrub"), Sense::click_and_drag());
-    let badge = Rect::from_center_size(ruler.center() + Vec2::new(0., 6.), Vec2::new(69., 17.));
+    let badge = Rect::from_center_size(ruler.center() + Vec2::new(0., 6.), Vec2::new(70., 17.));
     // The empty area below the tick marks is also a dismissal target in
     // Layer Actions. Dragging anywhere on the ruler still scrubs.
     let tick_height = 11.;
@@ -260,17 +265,8 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     let bottom = panel.bottom() - if state.is_multi() { 44. } else { 0. };
     let mut body = Rect::from_min_max(ruler.left_bottom(), Pos2::new(panel.right(), bottom));
     let surface = timeline::track_surface(ui, state, body, pixels_per_sec);
-    let start = center - state.playhead_sec * pixels_per_sec;
-    let ticks = pixels_per_sec / 10.;
-    for i in 0..=(bar.width() / ticks) as i32 + 1 {
-        let x = bar.left() + (start - bar.left()).rem_euclid(ticks) + i as f32 * ticks;
-        let major = ((x - start) / ticks).round() as i32 % 5 == 0;
-        paint.vline(
-            x,
-            ruler.top()..=ruler.top() + if major { tick_height } else { 5. },
-            Stroke::new(1., p.text_dim),
-        );
-    }
+    let start = timeline::origin(state, center, pixels_per_sec);
+    timeline::draw_ticks(&paint, ruler, start, pixels_per_sec, state);
     for t in &state.markers {
         let x = start + t * pixels_per_sec;
         if ruler.x_range().contains(x) {
@@ -308,7 +304,7 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
         badge.center(),
         Align2::CENTER_CENTER,
         state.timecode(),
-        theme::font_mono_semibold(12.),
+        theme::font_regular(13.),
         p.text,
     );
     paint.hline(panel.x_range(), bar.bottom(), Stroke::new(1., p.border));
@@ -434,13 +430,13 @@ mod tests {
         let history = state.undo_stack.len();
         for x in [210., 22., 46., 95.] {
             // At frame zero, x=95 is between the thumbnails and the clips.
-            state.seek(if x == 95. { 0. } else { 2. });
+            state.seek(if x == 95. { 0. } else { 1. });
             let ctx = egui::Context::default();
             theme::apply(&ctx);
             frame(&ctx, &mut state, 144., vec![]);
             let labels = frame(&ctx, &mut state, 144., vec![]);
             assert!(labels.iter().any(|s| s == "Row 0"), "{labels:?}");
-            let labels = swipe(&ctx, &mut state, Pos2::new(x, 111.), Pos2::new(x + 7., 57.));
+            let labels = swipe(&ctx, &mut state, Pos2::new(x, 119.), Pos2::new(x + 7., 42.));
             assert_eq!(state.undo_stack.len(), history);
             assert_eq!(state.selected_layer, selected);
             assert!(state.layers.iter().all(|l| l.visible && l.start_sec == 0.));
@@ -449,10 +445,60 @@ mod tests {
     }
 
     #[test]
+    fn mobile_grip_drag_commits_once_on_release_and_cancels_on_pointer_loss() {
+        for cancel in [false, true] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut state = tracks();
+            state.select_layer(None);
+            let history = state.undo_stack.len();
+            let order = |s: &EditorState| s.layers.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+            let before = order(&state);
+            let start = Pos2::new(377., 96.);
+            let end = start + Vec2::Y * timeline::ROW_STRIDE;
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, &mut state, 256., vec![]);
+            frame(
+                &ctx,
+                &mut state,
+                256.,
+                vec![Event::PointerMoved(start), button(start, true)],
+            );
+            frame(&ctx, &mut state, 256., vec![Event::PointerMoved(end)]);
+            assert_eq!(state.timeline_reorder_drag.as_ref(), Some(&before[0]));
+            assert_eq!(state.timeline_reorder_target, Some(1));
+            assert_eq!(order(&state), before);
+            assert_eq!(state.undo_stack.len(), history);
+
+            let mut events = vec![Event::PointerGone];
+            if !cancel {
+                events.insert(0, button(end, false));
+            }
+            frame(&ctx, &mut state, 256., events);
+            assert!(!state.holding_track());
+            assert!(state.timeline_reorder_target.is_none());
+            if !cancel {
+                assert_eq!(state.layers[1].id, before[0]);
+                assert_eq!(state.undo_stack.len(), history + 1);
+                state.undo();
+            }
+            assert_eq!(order(&state), before);
+            assert!(state.selected_layer.is_none());
+            assert_eq!(state.undo_stack.len(), history);
+        }
+    }
+
+    #[test]
     fn touch_sweep_scrolls_past_visible_tracks_and_keeps_position_after_release() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut state = tracks();
+        state.seek(1.);
         state.select_layer(None);
         let history = state.undo_stack.len();
         let start = Pos2::new(44., 90.);
@@ -523,7 +569,7 @@ mod tests {
             "{labels:?}"
         );
         assert_eq!(state.undo_stack.len(), history);
-        assert_eq!(state.playhead_sec, 2.);
+        assert_eq!(state.playhead_sec, 1.);
     }
 
     #[test]
@@ -539,7 +585,7 @@ mod tests {
             frame(&ctx, &mut state, 144., vec![]);
             frame(&ctx, &mut state, 144., vec![]);
             let a = Pos2::new(x, y);
-            let b = Pos2::new(x - 78., y - 3.);
+            let b = Pos2::new(x - 390. / 3.6, y - 3.);
             swipe(&ctx, &mut state, a, b);
             assert_eq!(state.frame(state.playhead_sec), 90);
             swipe(&ctx, &mut state, b, a);
@@ -560,7 +606,7 @@ mod tests {
         frame(&ctx, &mut state, 144., vec![]);
         frame(&ctx, &mut state, 144., vec![]);
         let a = Pos2::new(230., 55.);
-        let b = Pos2::new(152., 55.);
+        let b = Pos2::new(230. - 390. / 3.6, 55.);
         swipe(&ctx, &mut state, a, b);
         assert!((state.playhead_sec - 3.).abs() < 0.001);
         swipe(&ctx, &mut state, b, a);
@@ -569,8 +615,8 @@ mod tests {
         swipe(
             &ctx,
             &mut state,
-            Pos2::new(150., 111.),
-            Pos2::new(228., 114.),
+            Pos2::new(150., 122.),
+            Pos2::new(150. + 390. / 3.6, 125.),
         );
         assert!((state.layers[1].start_sec - 1.).abs() < 0.001);
         assert_eq!(state.undo_stack.len(), history + 1);
@@ -581,6 +627,7 @@ mod tests {
     #[test]
     fn mobile_short_timeline_reveals_last_track_after_scroll_clamps() {
         let mut state = tracks();
+        state.seek(1.);
         state.select_layer(Some(state.layers.last().unwrap().id.clone()));
         let ctx = egui::Context::default();
         theme::apply(&ctx);
@@ -590,6 +637,109 @@ mod tests {
             }
             let labels = frame(&ctx, &mut state, height, vec![]);
             assert!(labels.iter().any(|s| s == "Row 11"), "{height} {labels:?}");
+        }
+    }
+
+    #[test]
+    fn fast_phone_swipes_use_final_touch_and_track_subframes_without_retiming() {
+        for y in [53., 134.] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut state = tracks();
+            state.select_layer(None);
+            state.layers.truncate(1);
+            state.seek_frame(10);
+            let history = state.undo_stack.len();
+            let a = Pos2::new(235., y);
+            let b = a - Vec2::X * ((390. / 3.6) * 20. / 30.);
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, &mut state, 144., vec![]);
+            frame(&ctx, &mut state, 144., vec![]);
+            frame(
+                &ctx,
+                &mut state,
+                144.,
+                vec![Event::PointerMoved(a), press(a, true)],
+            );
+            for step in 10..=60 {
+                let pos = a - Vec2::X * step as f32;
+                frame(&ctx, &mut state, 144., vec![Event::PointerMoved(pos)]);
+                let offset =
+                    (state.playhead_sec + state.timeline_offset_sec - 10. / 30.) * (390. / 3.6);
+                assert!((offset - step as f32).abs() < 0.001, "{offset} at {step}");
+            }
+            frame(
+                &ctx,
+                &mut state,
+                144.,
+                vec![press(b, false), Event::PointerGone],
+            );
+            assert_eq!(state.frame(state.playhead_sec), 30);
+            assert_eq!(state.timeline_offset_sec, 0.);
+            frame(
+                &ctx,
+                &mut state,
+                144.,
+                vec![Event::PointerMoved(b), press(b, true)],
+            );
+            frame(
+                &ctx,
+                &mut state,
+                144.,
+                vec![Event::PointerMoved(a), press(a, false), Event::PointerGone],
+            );
+            assert_eq!(state.frame(state.playhead_sec), 10);
+            assert_eq!(state.layers[0].start_sec, 0.);
+            assert_eq!(state.undo_stack.len(), history);
+        }
+    }
+
+    #[test]
+    fn phone_ruler_stops_at_content_and_clip_name_moves_with_bar() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut state = tracks();
+        state.select_layer(None);
+        state.layers.truncate(1);
+        state.layers[0].end_sec = 2.;
+        let rate = 390. / 3.6;
+        for frame in [18, 27, 54] {
+            state.seek_frame(frame);
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(390., 220.))),
+                    ..Default::default()
+                },
+                |ui| transport(ui, &mut state),
+            );
+            let mut ticks = Vec::new();
+            let mut label = None;
+            for element in &out.shapes {
+                match &element.shape {
+                    egui::Shape::LineSegment { points, .. }
+                        if points[0].y == 46. && points[1].y <= 63. && points[1].y > 46. =>
+                    {
+                        ticks.push(points[0].x)
+                    }
+                    egui::Shape::Text(t) if t.galley.text() == "Row 0" => {
+                        label = Some((t.pos.x, element.clip_rect.left()))
+                    }
+                    _ => {}
+                }
+            }
+            out.drop_without_applying_deltas();
+            let start = 195. - rate * frame as f32 / 30.;
+            assert!((ticks[0] - start).abs() < 0.01);
+            assert!((ticks.last().unwrap() - start - rate * 2.).abs() < 0.01);
+            assert_eq!(ticks.len(), 61);
+            let (x, clip) = label.unwrap();
+            assert!((x - start - 14.).abs() < 1.);
+            assert!(clip >= 62.);
         }
     }
 }

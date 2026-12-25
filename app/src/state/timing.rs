@@ -171,7 +171,7 @@ impl EditorState {
     }
     pub(crate) fn seek_frame(&mut self, frame: i64) {
         self.playing = false;
-        let time = frame.max(0) as f32 / self.fps();
+        let time = (frame.max(0) as f32 / self.fps()).min(self.duration_sec);
         if time != self.playhead_sec {
             self.seek(time);
         }

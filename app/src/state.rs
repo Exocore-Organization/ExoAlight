@@ -857,6 +857,16 @@ pub(crate) fn sample_pair<T>(
 
 impl Layer {
     fn sample(&mut self, time: f32, aspect: f32) {
+        if self.children.is_empty()
+            && self.vector.is_none()
+            && self.transform_keyframes.is_empty()
+            && self.opacity_keyframes.is_empty()
+            && self.color_keyframes.is_empty()
+            && self.speed_keyframes.is_empty()
+            && self.volume_keyframes.is_empty()
+        {
+            return;
+        }
         let old = self.pose();
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         self.sample_transform(time);
@@ -1150,6 +1160,8 @@ pub struct EditorState {
     pub effect_browser_category: Option<String>,
     pub expanded_effect: Option<String>,
     pub playhead_sec: f32,
+    /// Visual offset only. Never used to sample layers or write a project.
+    pub(crate) timeline_offset_sec: f32,
     pub duration_sec: f32,
     pub playing: bool,
     pub looping: bool,
@@ -1317,6 +1329,7 @@ impl EditorState {
             effect_browser_category: None,
             expanded_effect: None,
             playhead_sec,
+            timeline_offset_sec: 0.,
             duration_sec,
             playing: false,
             looping: true,
@@ -2642,6 +2655,7 @@ impl EditorState {
     }
 
     pub fn seek(&mut self, time: f32) {
+        self.timeline_offset_sec = 0.;
         self.playhead_sec = time.clamp(0.0, self.duration_sec.max(0.0));
         for layer in &mut self.layers {
             layer.sample(

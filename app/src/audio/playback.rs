@@ -26,6 +26,9 @@ pub struct Playback {
     remainder: f64,
 }
 impl Playback {
+    pub(crate) fn subframe(&self) -> f32 {
+        self.remainder as f32
+    }
     // Prefer the device clock while a continuous clip is running. A seek always wins.
     pub fn advance(&mut self, s: &EditorState, dt: f32) -> f32 {
         if self.last == Some(s.playhead_sec) && s.project.id == self.project {
@@ -38,8 +41,8 @@ impl Playback {
                         let time = cue.layer.start_sec
                             + (pos - cue.clip.source_in_ms as f32 * 0.001) / v.speed;
                         if time > s.playhead_sec && (time - s.playhead_sec - dt).abs() < 1.0 {
-                            self.remainder = 0.;
                             let frame = (time as f64 * s.fps() as f64 + 1e-5).floor();
+                            self.remainder = (time as f64 - frame / s.fps() as f64).max(0.);
                             return frame as f32 / s.fps();
                         }
                     }
