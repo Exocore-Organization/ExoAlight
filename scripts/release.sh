@@ -7,6 +7,7 @@ root=$PWD
 repo=Exocore-Organization/ExoAlight
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml)
 tag="v$version"
+build=false
 dry_run=false
 replace=false
 publish=false
@@ -17,6 +18,7 @@ lease=
 die() { echo "Error: $*" >&2; exit 1; }
 for arg in "$@"; do
     case "$arg" in
+        --build) build=true ;;
         --dry-run) dry_run=true ;;
         --replace) replace=true ;;
         --publish) publish=true ;;
@@ -24,7 +26,8 @@ for arg in "$@"; do
         --ssh-only) ssh_only=true ;;
         --lease=*) lease=${arg#*=} ;;
         -h|--help)
-            echo "Usage: bash scripts/release.sh [--dry-run] [--web] [--replace] [--publish | --ssh-only] [--lease=OLD_SHA]"
+            echo "Usage: bash scripts/release.sh [--build] [--dry-run] [--web] [--replace] [--publish | --ssh-only] [--lease=OLD_SHA]"
+            echo "--build builds the DEB and both signed APKs with cloudflared before verification."
             echo "Upload all APKs, DEBs and checksums from target/dist to $repo $tag."
             echo "Use --dry-run for an offline preview, --replace to update changed assets."
             echo "--publish pushes main and its tag, then publishes a verified draft."
@@ -36,6 +39,7 @@ for arg in "$@"; do
     esac
 done
 
+if $build && ! $publish; then die "Use --build with --publish, optionally adding --dry-run."; fi
 if $ssh_only && { $web || $publish || $replace; }; then
     die "Use --ssh-only separately from --web, --publish and --replace."
 fi
@@ -75,6 +79,11 @@ if $publish || $ssh_only; then
     aapt="$tools/aapt2"
     [[ -x "$aapt" ]] || die "Install Android build-tools first."
 fi
+if $build; then
+    export EXOALIGHT_LOCAL_ONLY=0
+    bash scripts/package-deb.sh
+    bash scripts/package-apk.sh --both
+fi
 cd target/dist || die "Build the APK and DEB packages first."
 shopt -s nullglob
 apks=(*.apk)
@@ -92,6 +101,8 @@ for file in "${files[@]}"; do
     case "$file" in
         *.apk)
             unzip -tqq "$file" || die "Invalid APK: $file"
+            unzip -Z1 "$file" | grep -Fx 'lib/arm64-v8a/libcloudflared.so' >/dev/null ||
+                die "Missing cloudflared in $file. Build the full APK."
             if $publish; then
                 info=$("$aapt" dump badging "$file")
                 package=org.exocore.exoalight
@@ -109,6 +120,8 @@ for file in "${files[@]}"; do
                 fi
             fi ;;
         *.deb)
+            dpkg-deb --fsys-tarfile "$file" | tar -tf - | grep -Fx './usr/lib/exoalight/cloudflared' >/dev/null ||
+                die "Missing cloudflared in $file. Build the full DEB."
             deb_version=$(dpkg-deb -f "$file" Version) || die "Invalid DEB: $file"
             if $publish; then
                 [[ $(dpkg-deb -f "$file" Package) == exoalight && ( "$deb_version" == "$version" || "$deb_version" == "$version-"* ) ]] ||

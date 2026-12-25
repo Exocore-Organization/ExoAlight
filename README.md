@@ -62,7 +62,7 @@ dependencies, Windows builds, and Android setup.
 | --- | --- | --- |
 | Android ARM64, development | `bash scripts/package-apk.sh --debug` | `ExoAlight-arm64-debug.apk` |
 | Android ARM64, signed release | `bash scripts/package-apk.sh --release` | `ExoAlight-arm64-release.apk` |
-| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.2.0-1_amd64.deb` |
+| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.3.0-1_amd64.deb` |
 | Windows x64 | `./scripts/package-exe.ps1` in Developer PowerShell | `ExoAlight.exe` |
 
 On the signing machine, `bash scripts/package-apk.sh` builds **both APKs**
@@ -83,7 +83,8 @@ completed preview while it remains in the cache.
 
 ## Edit with an AI client
 
-Open ExoAlight and point a trusted local MCP client at
+Press **MCP** on Home or in the editor to copy the connection details
+and test your connection. Point a trusted local MCP client at
 `http://127.0.0.1:20343/mcp`. Android Debug uses port `20344`.
 Read the [live tool guide](http://127.0.0.1:20343/mcp/docs) while the editor
 is open, or see the [stdio setup](app/README.md#standard-inputoutput).
@@ -91,6 +92,20 @@ is open, or see the [stdio setup](app/README.md#standard-inputoutput).
 Try asking your client to duplicate the active project, add a title on the
 first marker, and animate it over 12 frames. You can watch the edits appear
 in the editor and keep the original project intact.
+
+Ask a client that supports images to call `project_preview` at two frames.
+The [Gravity Pop exercise](mcp/docs/guide.md#worked-example--gravity-pop)
+shows how to check a title as it comes into focus and refine the blur.
+You can keep working at your current playhead position during the review.
+
+To connect from another device, open a project and choose **Start temporary
+tunnel** in the MCP panel. Read the [connection guide](app/README.md#mcp-access)
+before sharing access. On Android, allow notifications to keep MCP active
+when switching apps. The notification includes a stop action.
+
+Home checks GitHub for a newer stable release at startup. Choose **Later**
+to keep working or **Update Now** to open the release page. To check again,
+open the Home menu and choose **Check for updates**.
 
 ## Contributing
 

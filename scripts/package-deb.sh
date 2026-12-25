@@ -4,14 +4,17 @@ set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
 export CARGO_TARGET_DIR="$root/target"
-cargo build --locked --release -p exoalight-app --bin exoalight
 arch=$(dpkg --print-architecture)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml)
 out="$root/target/dist"
+if [ "${EXOALIGHT_LOCAL_ONLY:-0}" = 1 ]; then out="$out/local-only"; fi
 mkdir -p "$out"
 tmp=$(mktemp -d "$root/target/deb.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 app="$tmp/pkg"
+mkdir -p "$app"
+bash scripts/cloudflared.sh deb "$app"
+cargo build --locked --release -p exoalight-app --bin exoalight
 install -Dm755 target/release/exoalight "$app/usr/bin/exoalight"
 install -Dm644 packaging/linux/ExoAlight.desktop "$app/usr/share/applications/ExoAlight.desktop"
 for pair in "scalable exoalight.svg" "128x128 window.png" "1024x1024 exoalight.png"; do
@@ -40,7 +43,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: ExoCore Organization <root@localhost>
 Installed-Size: $size
-Depends: ${libs#shlibs:Depends=}, ffmpeg, libvulkan1, libxkbcommon0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libwayland-client0, xdg-desktop-portal
+Depends: ${libs#shlibs:Depends=}, curl, ca-certificates, ffmpeg, libvulkan1, libxkbcommon0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libwayland-client0, xdg-desktop-portal
 Recommends: mesa-vulkan-drivers, xdg-desktop-portal-gtk | xdg-desktop-portal-kde
 Description: ExoAlight native motion graphics editor
  Animate layers, edit video and audio, and render compositions.

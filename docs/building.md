@@ -18,7 +18,7 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 - Debian 13 on amd64. Run `scripts/package-deb.sh` with the Rust build dependencies,
   dpkg-dev and xz-utils. Install the result with
-  `sudo apt install ./target/dist/exoalight_0.2.0-1_amd64.deb`. The app menu entry
+  `sudo apt install ./target/dist/exoalight_0.3.0-1_amd64.deb`. The app menu entry
   is ExoAlight. The CLI is `exoalight`, including `exoalight mcp-stdio`.
 - Windows x64. Run `./scripts/package-exe.ps1` in Visual Studio Developer
   PowerShell with MSVC, Windows SDK and the Rust x86_64-pc-windows-msvc target.
@@ -28,6 +28,12 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
   imports files into the app. The two project libraries are independent.
   Export a ZIP before clearing data or uninstalling either app. Mobile video
   operations that depend on desktop FFmpeg still need Android codec support.
+
+Android and Debian packages include [cloudflared](cloudflared.md) by default.
+The first build needs a network connection for verified downloads. For local
+testing without the helper, prefix each packaging command with
+`EXOALIGHT_LOCAL_ONLY=1`. Those outputs stay in `target/dist/local-only/`
+and the publisher excludes them.
 
 ## Publish to GitHub Releases
 
@@ -55,8 +61,11 @@ Match the version in `app/Cargo.toml` across the workspace, update the Android
 version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
 Tag the clean main commit locally. The script allows later changes only
 to this guide and the release script itself. For example, use
-`git tag -a v0.2.0 -m "ExoAlight v0.2.0"` if the tag does not yet exist.
-Run the offline preview before publishing.
+`git tag -a v0.3.0 -m "ExoAlight v0.3.0"` if the tag does not yet exist.
+On a configured signing machine, `bash scripts/release.sh --build --publish`
+builds all three packages with the tunnel helper, verifies them and publishes.
+Add `--dry-run` to build and check the packages without publishing. When you
+already have the packages, run the offline preview before publishing.
 
 ```sh
 bash scripts/release.sh --publish --dry-run
@@ -131,7 +140,7 @@ The master icon is `app/assets/brand/exoalight.svg`. Regenerate PNG, ICO and
 Android resources with `python3 scripts/icons.py` (PyGObject, GdkPixbuf,
 librsvg and Pillow), then run `python3 scripts/check-icons.py`.
 The generated assets are included so normal builds don't need Python.
-Use `python3 scripts/check-deb.py target/dist/exoalight_0.2.0-1_amd64.deb`
+Use `python3 scripts/check-deb.py target/dist/exoalight_0.3.0-1_amd64.deb`
 with GTK 3 and PyGObject to test desktop launch metadata and PNG lookup
 with SVG disabled. The check unpacks the package in a temporary directory.
 

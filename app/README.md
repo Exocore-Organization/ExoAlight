@@ -31,6 +31,30 @@ Use HTTP for navigation and live UI commands. Only connect trusted local
 clients. The app binds to IPv4 loopback. Set `EXOALIGN_MCP_PORT` before
 launching to change the port.
 
+### Temporary remote access
+
+Open the project you want to share, then choose **MCP → Start temporary
+tunnel**. Use **Test remote** after the URL appears. Copy the HTTPS endpoint
+and put the session token in your trusted client's secret store as a Bearer
+credential. The request header is `Authorization: Bearer <token>`.
+Keep it out of conversation messages, screenshots and query strings.
+Clients need support for JSON responses to HTTP POST requests and custom
+authorization headers. This connection does not provide an OAuth login or SSE.
+
+Anyone with those details can see previews and edit the active project.
+Use `tools/list` for the remote subset. The local library, imports, disk exports
+and file APIs remain on the device. Stop sharing before opening another
+project. The tunnel is off by default. **Start a new tunnel each launch**
+creates fresh connection details at startup. **Stop tunnel** ends this
+session. Uncheck automatic startup to prevent future sessions.
+
+Android uses a foreground service while the app is open and notifications
+are enabled. The notification can stop background keep-alive and the tunnel.
+Keep the app in the task switcher during editing. Closing the task, losing
+network connectivity or Android stopping the process can end a session.
+
+[Packaging details](../docs/cloudflared.md) cover the bundled helper.
+
 ### Standard input/output
 
 Build with `cargo build --release`. Configure a client with the absolute

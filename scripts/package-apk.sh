@@ -32,11 +32,13 @@ for tool in "$platform" "$tools"/{aapt2,d8,zipalign,apksigner} "$CC_aarch64_linu
     [[ -f "$tool" ]] || { echo "Missing $tool" >&2; exit 1; }
 done
 out="$root/target/dist"
+if [ "${EXOALIGHT_LOCAL_ONLY:-0}" = 1 ]; then out="$out/local-only"; fi
 src="$root/packaging/android"
 mkdir -p "$out"
 tmp=$(mktemp -d "$root/target/apk.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{classes,lib/arm64-v8a}
+bash scripts/cloudflared.sh android "$tmp"
 # Keep the original test ID updatable, including its app-specific storage.
 id=org.exocore.exoalight
 activity="$id.EditorActivity"
@@ -86,7 +88,11 @@ grep -w Java_org_exocore_exoalight_EditorActivity_bind symbols
 "$tools/aapt2" link -I "$platform" --manifest "$manifest" "${link[@]}" -o base.apk resources.zip
 javac --release 11 -classpath "$platform" -d classes "$src/EditorActivity.java"
 "$tools/d8" "--$variant" --lib "$platform" --min-api 28 --output . classes/org/exocore/exoalight/*.class
-zip -q base.apk classes.dex "lib/arm64-v8a/$so"
+payload=(classes.dex "lib/arm64-v8a/$so")
+if [[ ${EXOALIGHT_LOCAL_ONLY:-0} != 1 ]]; then
+    payload+=(lib/arm64-v8a/libcloudflared.so assets/cloudflared/{LICENSE,NOTICE})
+fi
+zip -q base.apk "${payload[@]}"
 "$tools/zipalign" -P 16 -f 4 base.apk aligned.apk
 apk="$tmp/ExoAlight-arm64-$variant.apk"
 # The SDK wrapper prepends one dash to -J arguments. Scope native access to apksigner.
