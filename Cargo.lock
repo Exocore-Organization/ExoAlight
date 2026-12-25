@@ -793,19 +793,21 @@ dependencies = [
 
 [[package]]
 name = "exoalight-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "android-activity",
  "base64",
  "eframe",
  "exoalight-raster",
  "exoalight-shared",
+ "getrandom",
  "image",
  "jni 0.21.1",
  "quick-xml",
  "rfd",
  "rodio",
  "rustix 1.1.6",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -818,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "exoalight-raster"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "epaint",
@@ -828,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "exoalight-shared"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -836,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "exoalight-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "exoalight-shared",
  "serde_json",

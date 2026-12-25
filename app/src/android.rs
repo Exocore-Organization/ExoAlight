@@ -3,6 +3,7 @@ use eframe::egui;
 use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 #[no_mangle]
@@ -12,7 +13,30 @@ fn android_main(activity: android_activity::AndroidApp) {
     }
 }
 
+pub(crate) static SAFE_AREA: Mutex<[i32; 4]> = Mutex::new([0; 4]);
+
+#[no_mangle]
+pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_safeArea(
+    _env: JNIEnv,
+    _activity: JObject,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) {
+    if let Ok(mut area) = SAFE_AREA.lock() {
+        let next = [left, top, right, bottom];
+        if *area != next {
+            *area = next;
+            drop(area);
+            crate::server::repaint_window();
+        }
+    }
+}
+
 static ACTIVITY: Mutex<Option<(Arc<JavaVM>, GlobalRef)>> = Mutex::new(None);
+static KEEP_ALIVE: AtomicBool = AtomicBool::new(false);
+static STOP_TUNNEL: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
 pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_bind(
@@ -22,6 +46,9 @@ pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_bind(
 ) {
     if let Ok(mut slot) = ACTIVITY.lock() {
         *slot = if attach == 0 {
+            if let Ok(mut area) = SAFE_AREA.lock() {
+                *area = [0; 4];
+            }
             None
         } else {
             env.get_java_vm()
@@ -30,6 +57,118 @@ pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_bind(
                 .map(|(vm, activity)| (Arc::new(vm), activity))
         };
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_keepAliveStopped(
+    _env: JNIEnv,
+    _activity: JObject,
+    explicit_stop: jni::sys::jboolean,
+) {
+    KEEP_ALIVE.store(false, Ordering::Release);
+    if explicit_stop != 0 {
+        STOP_TUNNEL.store(true, Ordering::Release);
+    }
+}
+
+pub(crate) fn take_tunnel_stop() -> bool {
+    STOP_TUNNEL.swap(false, Ordering::AcqRel)
+}
+
+pub(crate) fn keep_alive_active() -> bool {
+    KEEP_ALIVE.load(Ordering::Acquire)
+}
+
+// Do not hold ACTIVITY across JNI calls. They may block or re-enter native code.
+fn with_activity<T>(
+    error: &str,
+    call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> jni::errors::Result<T>,
+) -> Result<T, String> {
+    let (vm, activity) = ACTIVITY
+        .lock()
+        .ok()
+        .and_then(|a| a.clone())
+        .ok_or("Android activity unavailable")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let result = env.with_local_frame(12, |env| call(env, activity.as_obj()));
+    result.map_err(|_| {
+        // An exception left pending on the render thread would break later JNI calls.
+        let _ = env.exception_clear();
+        error.to_owned()
+    })
+}
+
+pub(crate) fn set_keep_alive(enabled: bool) -> Result<(), String> {
+    if enabled {
+        STOP_TUNNEL.store(false, Ordering::Release);
+    }
+    KEEP_ALIVE.store(enabled, Ordering::Release);
+    let result = with_activity("Could not change MCP keep-alive", |env, activity| {
+        env.call_method(
+            activity,
+            "setKeepAlive",
+            "(Z)V",
+            &[JValue::Bool(enabled.into())],
+        )?;
+        Ok(())
+    });
+    if result.is_err() {
+        KEEP_ALIVE.store(false, Ordering::Release);
+    }
+    result
+}
+
+pub(crate) fn copy_text(text: &str) -> Result<(), String> {
+    with_activity("Clipboard unavailable", |env, activity| {
+        let text = env.new_string(text)?;
+        env.call_method(
+            activity,
+            "copyText",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&text)],
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    with_activity("Could not open GitHub Releases", |env, activity| {
+        let url = env.new_string(url)?;
+        env.call_method(
+            activity,
+            "openRelease",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&url)],
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn latest_release() -> Result<String, String> {
+    with_activity("Could not check for updates", |env, activity| {
+        let body = env
+            .call_method(activity, "latestRelease", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let text: String = env.get_string(&JString::from(body))?.into();
+        Ok(text)
+    })
+}
+
+pub(crate) fn check_tunnel(url: &str, token: &str) -> Result<String, String> {
+    with_activity("Could not reach the MCP tunnel", |env, activity| {
+        let url = env.new_string(url)?;
+        let token = env.new_string(token)?;
+        let body = env
+            .call_method(
+                activity,
+                "checkTunnel",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&url), JValue::Object(&token)],
+            )?
+            .l()?;
+        let text: String = env.get_string(&JString::from(body))?.into();
+        Ok(text)
+    })
 }
 
 pub struct File {

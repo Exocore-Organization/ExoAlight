@@ -42,6 +42,7 @@ pub fn run_native(
     };
     app::run_native(
         reused_port,
+        _listener.is_some(),
         #[cfg(target_os = "android")]
         activity,
     )?;

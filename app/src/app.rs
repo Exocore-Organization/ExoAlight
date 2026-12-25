@@ -1,4 +1,5 @@
 mod composition;
+mod connect;
 mod home;
 mod library;
 pub(crate) use home::LESSONS;
@@ -1069,6 +1070,7 @@ fn draw_header_menu_button(ui: &mut egui::Ui) -> egui::Response {
 fn draw_header(
     ui: &mut egui::Ui,
     remote: &remote::Client,
+    connections: &mut connect::Panel,
     search_text: &mut String,
     settings_open: &mut bool,
 ) -> Option<HeaderAction> {
@@ -1085,9 +1087,17 @@ fn draw_header(
             .max(180.0);
         let (mut search_rect, upload_rect, menu_rect) =
             desktop_header_control_rects(header_area, viewport_width, search_width, upload_width);
+        let mcp = egui::Rect::from_center_size(
+            upload_rect.left_center() - egui::vec2(33., 0.),
+            egui::vec2(50., 34.),
+        );
+        connections.trigger(ui, mcp);
+        search_rect.max.x = search_rect.right().min(mcp.left() - 8.);
         if remote.active() {
-            let right = upload_rect.left() - 8.;
-            search_rect.max.x = search_rect.right().min(right - 204.);
+            let right = mcp.left() - 8.;
+            search_rect.max.x = search_rect
+                .right()
+                .min((right - 204.).max(search_rect.left() + 115.));
             let area = egui::Rect::from_min_max(
                 search_rect.right_top() + Vec2::X * 8.,
                 egui::pos2(right, search_rect.bottom()),
@@ -2228,6 +2238,10 @@ fn draw_settings_drawer(
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing.y = 16.0;
                                             draw_settings_appearance(ui, &mut app.theme_mode);
+                                            if ui.button("Check for updates").clicked() {
+                                                app.connections.check(ctx);
+                                            }
+                                            ui.small(&app.connections.update_status);
                                             ui.checkbox(
                                                 &mut app.feed.reduced,
                                                 "Reduce Home motion",
@@ -2643,6 +2657,7 @@ enum ProjectCardAction {
 }
 
 pub(crate) struct MotionApp {
+    connections: connect::Panel,
     remote: remote::Client,
     feed: home::Feed,
     library: library::Library,
@@ -2677,6 +2692,7 @@ pub(crate) struct MotionApp {
 impl Default for MotionApp {
     fn default() -> Self {
         Self {
+            connections: Default::default(),
             remote: Default::default(),
             feed: Default::default(),
             library: Default::default(),
@@ -2950,6 +2966,7 @@ impl MotionApp {
                     header_action = draw_header(
                         ui,
                         &self.remote,
+                        &mut self.connections,
                         &mut self.search_text,
                         &mut self.settings_open,
                     );
@@ -3390,6 +3407,9 @@ impl MotionApp {
             .show(root_ui, |ui| {
                 let palette = theme::palette();
                 ui.horizontal_centered(|ui| {
+                    // On the smallest phones let the live MCP badge double as
+                    // the connection control so the action still fits.
+                    let badge_button = mobile_layout && editor_width < 310. && self.remote.active();
                     if mobile_layout {
                         ui.spacing_mut().item_spacing.x = 2.;
                         if crate::text_tool::editing(state) {
@@ -3459,7 +3479,35 @@ impl MotionApp {
                         } else {
                             76.
                         };
-                        let width = (ui.available_width() - reserve).max(24.);
+                        let main_controls = !vector
+                            && !browser
+                            && (!tool || state.tab == InspectorTab::Transform)
+                            && (!focused || !selected || state.tab == InspectorTab::Add);
+                        let width = (ui.available_width()
+                            - reserve
+                            - if main_controls && !badge_button {
+                                52.
+                            } else {
+                                0.
+                            })
+                        .max(24.);
+                        if badge_button && main_controls {
+                            let slot = ui.available_rect_before_wrap();
+                            let badge = egui::Rect::from_min_size(
+                                egui::pos2(slot.left(), slot.center().y + 2.),
+                                Vec2::new(width.min(132.), 18.),
+                            );
+                            if ui
+                                .interact(
+                                    badge,
+                                    ui.scope_id().with("live-mcp"),
+                                    egui::Sense::click(),
+                                )
+                                .clicked()
+                            {
+                                self.connections.open = true;
+                            }
+                        }
                         if !tool && !selected && state.group_path.is_empty() {
                             composition::title(
                                 ui,
@@ -3541,7 +3589,7 @@ impl MotionApp {
                         let media = state
                             .selected()
                             .is_some_and(|layer| layer.kind == state::LayerKind::Media);
-                        let reserve = if media { 210. } else { 185. };
+                        let reserve = if media { 262. } else { 237. };
                         let width = (ui.available_width() - reserve).clamp(45., 245.);
                         composition::title(ui, width, &mut self.project_name, state, None);
                         let label = state
@@ -3558,11 +3606,11 @@ impl MotionApp {
                             .x;
                         let width = (ui.available_width()
                             - if media {
-                                176.
+                                228.
                             } else if state.selected_layer.is_some() {
-                                132.
+                                184.
                             } else {
-                                98.
+                                150.
                             })
                         .min(text_width + 18.)
                         .clamp(30.0, 175.0);
@@ -3593,7 +3641,7 @@ impl MotionApp {
                         }
                         if self.remote.active() {
                             let mut area = ui.available_rect_before_wrap();
-                            area.max.x -= 88.;
+                            area.max.x -= 140.;
                             self.remote.badge(ui, area, area.width() < 187.);
                         }
                     }
@@ -3601,6 +3649,16 @@ impl MotionApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             self.composition.buttons(ui, state);
+                            if badge_button {
+                                if self.connections.open {
+                                    state.playing = false;
+                                }
+                                return;
+                            }
+                            let (_, rect) = ui.allocate_space(egui::vec2(44., 32.));
+                            if self.connections.trigger(ui, rect) {
+                                state.playing = false;
+                            }
                         });
                     });
                 });
@@ -3662,9 +3720,42 @@ impl MotionApp {
     }
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn apply_safe_area(raw: &mut egui::RawInput, pixels: [i32; 4], zoom: f32) {
+    let scale = raw.viewport().native_pixels_per_point.unwrap_or(1.) * zoom;
+    let [left, top, right, bottom] = pixels.map(|v| v.max(0) as f32 / scale.max(0.1));
+    let mut safe = egui::SafeAreaInsets::default();
+    safe.0.left = left;
+    safe.0.top = top;
+    safe.0.right = right;
+    safe.0.bottom = bottom;
+    raw.safe_area_insets = Some(safe);
+}
+
+// egui panels use the root viewport, while popups use content_rect. Give
+// both the same origin without changing Android pointer coordinates.
+#[cfg(any(test, target_os = "android"))]
+fn android_content(root: &mut egui::Ui) -> egui::Ui {
+    let safe = root.ctx().content_rect().intersect(root.max_rect());
+    root.painter()
+        .rect_filled(root.max_rect(), 0, Color32::from_rgb(18, 21, 32));
+    let mut child = root.new_child(egui::UiBuilder::new().max_rect(safe));
+    child.set_clip_rect(safe);
+    child
+}
+
 impl eframe::App for MotionApp {
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Ok(area) = crate::android::SAFE_AREA.lock() {
+            apply_safe_area(raw, *area, ctx.zoom_factor());
+        }
+    }
+
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
+        #[cfg(target_os = "android")]
+        let root_ui = &mut android_content(root_ui);
         let now = Instant::now();
         #[cfg(target_os = "android")]
         if let Some((kind, result)) = crate::android::poll() {
@@ -3743,6 +3834,10 @@ impl eframe::App for MotionApp {
         }
         self.poll_output(&ctx);
         self.navigate_after_save(&ctx);
+        self.connections.show(
+            &ctx,
+            self.page != ProjectPage::Editor && !self.create_dialog,
+        );
         self.conflict_dialog(&ctx);
     }
 }
@@ -3843,6 +3938,7 @@ fn active_session_path() -> PathBuf {
 
 pub(crate) fn run_native(
     reused_port: Option<u16>,
+    owner: bool,
     #[cfg(target_os = "android")] activity: android_activity::AndroidApp,
 ) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -3864,6 +3960,12 @@ pub(crate) fn run_native(
             theme::apply(&cc.egui_ctx);
             let mut app = Box::<MotionApp>::default();
             app.remote.reused_port = reused_port;
+            let port = if owner {
+                crate::server::configured_port().ok()
+            } else {
+                reused_port
+            };
+            app.connections.start(&cc.egui_ctx, port, owner);
             Ok(app)
         }),
     )
@@ -4314,6 +4416,144 @@ mod editor_checks {
             .unwrap_or_else(|| panic!("Missing {target} in {labels:?}"))
             .1
             .center()
+    }
+
+    #[test]
+    fn android_safe_area_keeps_navigation_and_editor_controls_accessible() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for (size, px) in [
+            (egui::vec2(360., 806.), [0, 84, 0, 96]),
+            (egui::vec2(360., 806.), [0, 84, 0, 36]),
+            (egui::vec2(806., 360.), [76, 24, 96, 16]),
+        ] {
+            let safe = egui::Rect::from_min_max(
+                egui::pos2(px[0] as f32 / 2., px[1] as f32 / 2.),
+                egui::pos2(size.x - px[2] as f32 / 2., size.y - px[3] as f32 / 2.),
+            );
+            for editing in [false, true] {
+                let mut app = if editing {
+                    editor()
+                } else {
+                    MotionApp::default()
+                };
+                for pass in 0..3 {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(2.);
+                    apply_safe_area(&mut raw, px, 1.);
+                    let out = ctx.run_ui(raw, |ui| {
+                        assert_eq!(ctx.content_rect(), safe);
+                        let ui = &mut android_content(ui);
+                        assert_eq!(ui.max_rect(), safe);
+                        if editing {
+                            app.editor_ui(ui, &ctx, 0.016)
+                        } else {
+                            app.home_ui(ui, &ctx)
+                        }
+                    });
+                    if pass == 2 && size.x < 600. {
+                        let mut found = 0;
+                        for shape in &out.shapes {
+                            if let egui::Shape::Text(t) = &shape.shape {
+                                let label = t.galley.text();
+                                if (editing && label == "Effects")
+                                    || (!editing && matches!(label, "ExoAlight" | "Home" | "MCP"))
+                                {
+                                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                                    assert!(
+                                        safe.expand(1.).contains_rect(rect),
+                                        "{label} {rect:?} outside {safe:?}"
+                                    );
+                                    found += 1;
+                                }
+                            }
+                        }
+                        assert!(found >= if editing { 1 } else { 3 }, "Missing labels");
+                    }
+                    out.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_header_buttons_accept_taps_in_home_and_editor() {
+        for size in [
+            egui::vec2(258., 574.),
+            egui::vec2(360., 806.),
+            egui::vec2(768., 1024.),
+            egui::vec2(1280., 800.),
+        ] {
+            for editing in [false, true] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let mut app = if editing {
+                    editor()
+                } else {
+                    MotionApp::default()
+                };
+                if let Some(state) = &mut app.editor {
+                    state.select_layer(None);
+                    state.inspector_open = false;
+                }
+                let mut pos = egui::Pos2::ZERO;
+                for pass in 0..5 {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    if size.x < 600. {
+                        raw.viewports
+                            .entry(egui::ViewportId::ROOT)
+                            .or_default()
+                            .native_pixels_per_point = Some(2.);
+                        apply_safe_area(&mut raw, [0, 84, 0, 96], 1.);
+                    }
+                    if pass >= 3 {
+                        raw.events = vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: pass == 3,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ];
+                    }
+                    let out = ctx.run_ui(raw, |ui| {
+                        let ui = &mut android_content(ui);
+                        if editing {
+                            app.editor_ui(ui, &ctx, 0.016)
+                        } else {
+                            app.home_ui(ui, &ctx)
+                        }
+                    });
+                    if pass == 2 {
+                        pos = out
+                            .shapes
+                            .iter()
+                            .find_map(|shape| match &shape.shape {
+                                egui::Shape::Text(t) if t.galley.text() == "MCP" => {
+                                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                    }
+                    out.drop_without_applying_deltas();
+                }
+                assert!(
+                    app.connections.open,
+                    "{size:?} editing {editing} tap {pos:?}"
+                );
+            }
+        }
     }
 
     #[test]

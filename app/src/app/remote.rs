@@ -574,6 +574,9 @@ impl Client {
         let pad = if compact { 14. } else { 34. };
         let text = format!("MCP  ·  {action}");
         let mut galley = p.layout_no_wrap(text, theme::font_semibold(font), color);
+        if compact && galley.size().x + pad > area.width() {
+            galley = p.layout_no_wrap(galley.text().into(), theme::font_semibold(9.), color);
+        }
         if galley.size().x + pad > area.width() {
             galley = p.layout_no_wrap("MCP".into(), theme::font_semibold(font), color);
         }

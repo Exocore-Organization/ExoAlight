@@ -7,7 +7,10 @@ mod catalog;
 pub(crate) mod exports;
 mod library;
 mod live;
+pub(crate) mod tunnel;
 
+#[cfg(target_os = "android")]
+pub(crate) use live::repaint_window;
 pub(crate) use live::{generation as live_generation, watch_window};
 mod view;
 mod workspace;
@@ -945,7 +948,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     let _guard = match name {
         "assets_list" | "effect_inspect" | "effect_list" | "effect_get" | "home_navigate"
         | "project_get" | "editor_get" | "editor_view" | "layer_list" | "layer_get"
-        | "frame_preview" => None,
+        | "frame_preview" | "project_preview" => None,
         _ => Some(session_lock()?),
     };
     match name {
@@ -1015,7 +1018,7 @@ fn rpc(request: Value, port: u16) -> Option<Value> {
     let docs_url = format!("http://localhost:{port}/mcp/docs");
     let result = match method {
         "initialize" => Some(
-            json!({"protocolVersion":"2025-03-26","instructions":"Read the guide via resources/list and resources/read, or GET /mcp/docs in the native app, for workflows, tool inputs, examples and preview limits. Start with home_get or editor_get before changing the shared project.","capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false}},"serverInfo":{"name":"exoalign-local","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion":"2025-03-26","instructions":"Read the guide via resources/list and resources/read, or GET /mcp/docs in the native app, for workflows, tool inputs, examples and preview limits. Start with home_get or editor_get before changing the shared project. Inspect project_preview images before and after edits. Discover effects with effect_list and check effect_get before applying them.","capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false}},"serverInfo":{"name":"exoalign-local","version":env!("CARGO_PKG_VERSION")}}),
         ),
         "notifications/initialized" | "notifications/cancelled" => None,
         "ping" => Some(json!({})),
@@ -1034,6 +1037,14 @@ fn rpc(request: Value, port: u16) -> Option<Value> {
             let args = params.get("arguments").unwrap_or(&empty);
             let response = live::run(name, args);
             Some(match response {
+                Ok(mut metadata) if name == "project_preview" => {
+                    // Hand pixels to vision clients once, outside both text and structured JSON.
+                    let image = metadata.as_object_mut()?.remove("image")?;
+                    let mut reply = json!({"content":[{"type":"text","text":metadata.to_string()}],
+                        "structuredContent":metadata,"isError":false});
+                    reply["content"].as_array_mut()?.push(image);
+                    reply
+                }
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                 }
@@ -1114,7 +1125,7 @@ fn valid_origin(headers: &str, port: u16) -> bool {
 fn handle(stream: TcpStream, port: u16, waiting: &mut live::Waiters) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-    serve_request(stream, port, |s, generation| {
+    serve_request(stream, port, None, |s, generation| {
         s.set_nonblocking(true)?;
         waiting.hold(s, generation)
     })
@@ -1122,7 +1133,7 @@ fn handle(stream: TcpStream, port: u16, waiting: &mut live::Waiters) -> std::io:
 
 #[cfg(test)]
 fn serve_http(stream: impl Read + Write, port: u16) -> std::io::Result<()> {
-    serve_request(stream, port, |mut s, _| {
+    serve_request(stream, port, None, |mut s, _| {
         respond(&mut s, "200 OK", "application/json", b"null")
     })
 }
@@ -1130,12 +1141,19 @@ fn serve_http(stream: impl Read + Write, port: u16) -> std::io::Result<()> {
 fn serve_request<S: Read + Write>(
     mut stream: S,
     port: u16,
+    gateway: Option<(&str, &AtomicBool)>,
     hold: impl FnOnce(S, u64) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let mut request = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut expected = None;
+    let started = std::time::Instant::now();
     loop {
+        if let Some((_, stop)) = gateway {
+            if stop.load(Ordering::Acquire) || started.elapsed().as_secs() >= 8 {
+                return Ok(());
+            }
+        }
         let n = match stream.read(&mut chunk) {
             Ok(n) => n,
             Err(error)
@@ -1173,6 +1191,24 @@ fn serve_request<S: Read + Write>(
                         .and_then(|v| v.trim().parse::<usize>().ok())
                 })
                 .unwrap_or(0);
+            if let Some((key, _)) = gateway {
+                if !tunnel::authorized(&headers, key) {
+                    return respond(
+                        &mut stream,
+                        "401 Unauthorized",
+                        "text/plain",
+                        b"Bearer token required",
+                    );
+                }
+                if length > 1024 * 1024 {
+                    return respond(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        "text/plain",
+                        b"Remote requests are limited to 1 MiB",
+                    );
+                }
+            }
             if header_end > 16 * 1024
                 || length > MAX_BODY
                 || (length > 65536
@@ -1211,7 +1247,7 @@ fn serve_request<S: Read + Write>(
         );
     };
     let headers = String::from_utf8_lossy(&request[..header_end]);
-    if !valid_host(&headers, port) {
+    if gateway.is_none() && !valid_host(&headers, port) {
         return respond(
             &mut stream,
             "403 Forbidden",
@@ -1227,6 +1263,27 @@ fn serve_request<S: Read + Write>(
         .split('?')
         .next()
         .unwrap_or("");
+    if let Some((key, stop)) = gateway {
+        if stop.load(Ordering::Acquire) || !tunnel::authorized(&headers, key) {
+            return respond(
+                &mut stream,
+                "401 Unauthorized",
+                "text/plain",
+                b"Bearer token required",
+            );
+        }
+        if !matches!(
+            (method, route),
+            ("POST", "/mcp" | "/mcp/") | ("GET", "/mcp/docs" | "/mcp/docs/")
+        ) {
+            return respond(
+                &mut stream,
+                "405 Method Not Allowed",
+                "text/plain",
+                b"Use POST /mcp",
+            );
+        }
+    }
     if (route.starts_with("/api/") || route.starts_with("/mcp")) && !valid_origin(&headers, port) {
         return respond(
             &mut stream,
@@ -1437,6 +1494,7 @@ fn serve_request<S: Read + Write>(
         ("POST", "/mcp") | ("POST", "/mcp/") => {
             let parsed = serde_json::from_slice::<Value>(body);
             let response = match parsed {
+                Ok(request) if gateway.is_some() => tunnel::remote_rpc(request,port),
                 Ok(request) => rpc(request,port),
                 Err(error) => Some(json!({
                     "jsonrpc":"2.0", "id":null,

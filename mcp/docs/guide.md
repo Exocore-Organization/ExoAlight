@@ -1,6 +1,12 @@
 # ExoAlight local MCP
 
-Launch the native ExoAlight app to use HTTP. Read this guide at http://localhost:{port}/mcp/docs. It is generated from the running tool catalog. Use GET /mcp/tools for machine-readable JSON schemas. MCP clients can also discover this guide with resources/list and fetch its URI with resources/read. The server listens on IPv4 loopback. If localhost resolves only to IPv6 use 127.0.0.1. A remote AI needs a local client with access to this computer.
+Launch the native ExoAlight app to use HTTP. Read this guide at http://localhost:{port}/mcp/docs. It is generated from the running tool catalog. Use GET /mcp/tools for machine-readable JSON schemas. MCP clients can also discover this guide with resources/list and fetch its URI with resources/read. The server listens on IPv4 loopback. If localhost resolves only to IPv6 use 127.0.0.1. Use the MCP button on Home or in the editor to copy the local link or send a test ping.
+
+## Connect a remote AI
+
+Open a project locally. In MCP choose **Start temporary tunnel**. Test the link, then configure a trusted MCP client with the HTTPS URL and an `Authorization: Bearer <session token>` header. Use the client's protected credential field. Keep the token out of prompts, URLs and logs. The client must support JSON POST responses and custom headers. No OAuth or SSE is required. Stop the tunnel when done. Enabling **Start a new tunnel each launch** creates a new address and token each session.
+
+Only POST /mcp and GET /mcp/docs are available remotely, both with authentication. Use tools/list for the current subset and editor_get before editing. Anyone with the URL and token can inspect and change your active project. Stop sharing before switching projects. Library management, file imports and disk exports stay local. For Gravity Pop, first create a blank project locally with the example settings and skip project_create when using the tunnel.
 
 ## Connect
 
@@ -23,7 +29,7 @@ The following examples use the short /api/tool format. For MCP, send each object
 
 ### Home and library
 
-Read the lessons array from home_get. Open a lesson by number from 1 through 8 with home_navigate. Omit lesson on the next navigation to close it. The observed UI includes reduce_motion and up to 200 selected_projects IDs. The cover field gives simple vector shapes for library previews. Use frame_preview for rendered output.
+Read the lessons array from home_get. Open a lesson by number from 1 through 8 with home_navigate. Omit lesson on the next navigation to close it. The observed UI includes reduce_motion and up to 200 selected_projects IDs. The cover field gives simple vector shapes for library previews. Use project_preview for visual inspection.
 
 Only move projects the user selected. Use project_list to check IDs first. The trash action moves files into the local Trash folder. Restore uses IDs from the trash array. Removing the active project starts an empty session. The library keeps the original files until restored.
 
@@ -116,6 +122,45 @@ Use effect_list for the in-app catalog. assets_list lists bundled effect and fon
 Use numeric float and angle values, boolean switches, zero-based choice indexes, two-number points, three-number wheels and hexadecimal effect colors. Pyramid also accepts orientX, orientY, orientZ, precision (10 to 120) and squeeze (-0.95 to 0.95). Parent Helper also accepts followPosition.
 
 The current bundled library has 242 effects. preview_supported means the renderer implements at least part of that effect. Other effects can store settings and keys. A default-frame test changed pixels for 11 of 242 effects on one rectangle. Results depend on layer type, time and parameters. Compare frame_preview before and after, at a frame inside the layer. The PNG shows the composition without editor controls. The final frame is duration_frames minus one.
+
+### Inspect an edit visually
+
+Use project_preview in tools/call for a screenshot of the rendered composition, without the editor UI. The first content item describes project_id, frame, width and height. The second is a native image/png block for vision models. Avoid copying its base64 into chat. In /api/tool responses, read image.data. Use frame_preview when a client specifically needs a data_url.
+
+```json
+{"name":"project_preview","arguments":{"project_id":"PROJECT","frame":12,"max_size":640}}
+```
+
+Passing the ID from editor_get prevents accidentally inspecting another project after a switch. Omit frame to see the saved playhead, clamped to the last viewable frame at the end. The longest edge defaults to 720 pixels, accepts 64 through 960 and never enlarges the source. Only embedded media can be previewed. Preview calls leave the user's playhead, selection and saved composition alone.
+
+For a cut, compare one frame before, on and after the boundary. For motion, also check the midpoint and settled pose. Check cropped letters, contrast, overlapping faces, missing layers and hard blur edges. If you see a problem, read layer_get, change only the relevant property, then inspect the same frame again. Respect user changes between calls. Do not claim to have inspected pixels if the client cannot show images.
+
+### Worked example · Gravity Pop
+
+Try this two-second title sting in a new project when requested. A cream title stays readable while a coral heart comes into focus on the first accent. The marks are example timing for a silent composition. When working with a supplied track, use its actual accents and preserve the user's markers. Keep the audio unchanged.
+
+Send each line in order. Replace TITLE, HEART and BACK with the corresponding layer.id returned by layer_add. Layers are added from front to back. Use project_preview after each pass instead of repeatedly fetching the entire project.
+
+```json
+{"name":"project_create","arguments":{"title":"Gravity Pop","width":1440,"height":1080,"fps":30}}
+{"name":"project_settings","arguments":{"duration_frames":60}}
+{"name":"timeline_markers","arguments":{"frames":[0,12,24,48]}}
+{"name":"layer_add","arguments":{"kind":"text","name":"TITLE","text":"GRAVITY","color":[255,250,205,255]}}
+{"name":"layer_update","arguments":{"layer_id":"TITLE","properties":{"position":[0.5,0.73],"scale":[0.87,0.32],"rotation":-4,"text_style":{"face":"extra_bold","italic":false,"alignment":"center"},"shadow_enabled":true,"shadow_alpha":0.6,"shadow_color":[128,17,76,255],"shadow_size":6,"opacity_keyframes":[{"time_sec":0.2,"opacity":0},{"time_sec":0.4,"opacity":1}]}}}
+{"name":"layer_add","arguments":{"kind":"shape","name":"HEART","shape":"Heart","color":[255,66,110,255]}}
+{"name":"layer_update","arguments":{"layer_id":"HEART","properties":{"transform_keyframes":[{"time_sec":0,"shape":"Heart","position":[0.5,0.46],"z":0,"scale":[0.11,0.14],"rotation":-16,"skew_x":0,"skew_y":0,"aspect_lock":true,"curve":{"Cubic":[0.2,0.7,0.35,1]}},{"time_sec":0.4,"shape":"Heart","position":[0.5,0.36],"z":0,"scale":[0.4,0.53],"rotation":6,"skew_x":0,"skew_y":0,"aspect_lock":true},{"time_sec":0.6,"shape":"Heart","position":[0.5,0.38],"z":0,"scale":[0.34,0.45],"rotation":0,"skew_x":0,"skew_y":0,"aspect_lock":true}]}}}
+{"name":"layer_add","arguments":{"kind":"shape","name":"BACK","shape":"Rectangle","color":[68,26,83,255]}}
+{"name":"layer_update","arguments":{"layer_id":"BACK","properties":{"scale":[1,1],"fill_mode":"gradient","gradient_angle":95,"gradient_stops":[{"position":0,"color":[95,32,100,255]},{"position":100,"color":[183,35,102,255]}]}}}
+{"name":"project_preview","arguments":{"frame":3,"max_size":480}}
+{"name":"effect_list","arguments":{"query":"blur"}}
+{"name":"effect_get","arguments":{"effect_type":"boxblur","layer_id":"HEART"}}
+{"name":"layer_effect_add","arguments":{"layer_id":"HEART","effect_type":"boxblur","keyframes":{"strength":[{"frame":0,"value":0.32,"interpolation":"linear"},{"frame":12,"value":0,"interpolation":"linear"}]}}}
+{"name":"project_preview","arguments":{"frame":3,"max_size":480}}
+{"name":"project_preview","arguments":{"frame":12,"max_size":480}}
+{"name":"project_preview","arguments":{"frame":24,"max_size":480}}
+```
+
+Prefer Box Blur for this focus pull because the renderer supports its strength track. Let the title stay sharp. For other scenes, search effect_list for the visual job first, check preview_supported, and inspect effect_get for valid ranges. Try brightnesscontrast for a busy background, saturationvibrance for restrained color, or particles on a separate accent layer. Compare one effect at a time at the same frame and keep it only if it improves the result.
 
 ### Show edits live
 

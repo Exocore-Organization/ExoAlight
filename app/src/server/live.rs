@@ -32,6 +32,10 @@ pub(crate) fn watch_window(ctx: &Arc<eframe::egui::Context>) {
 
 pub(super) fn wake() {
     GENERATION.fetch_add(1, Ordering::Release);
+    repaint_window();
+}
+
+pub(crate) fn repaint_window() {
     let window = WINDOW.lock().unwrap().upgrade();
     if let Some(ctx) = window {
         ctx.request_repaint();

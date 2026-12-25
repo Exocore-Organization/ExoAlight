@@ -236,6 +236,9 @@ fn mcp_all_tools_over_http() {
     let scene = tool("editor_get", json!({}));
     assert_eq!(scene["markers_sec"], json!([0., 1.]));
     assert_eq!(scene["camera"]["fov"], 52.0);
+    let preview = tool("project_preview", json!({"max_size":64}));
+    assert_eq!(preview["frame"], 12);
+    assert_eq!(preview["project_id"], project["id"]);
     let png = tool("frame_preview", json!({"frame":0,"max_size":64}));
     assert!(png["data_url"]
         .as_str()
@@ -574,7 +577,7 @@ fn live_waiters_wake_on_change_expire_and_have_a_hard_limit() {
         let mut tabs: Vec<_> = (0..17).map(|_| stream()).collect();
         let mut waiters = live::Waiters::default();
         for tab in &mut tabs {
-            serve_request(tab, 20444, |s, g| waiters.hold(s, g)).unwrap();
+            serve_request(tab, 20444, None, |s, g| waiters.hold(s, g)).unwrap();
         }
         waiters.flush();
         invoke("project_set_title", json!({"title":"Wake"}));
@@ -714,4 +717,102 @@ fn live_layer_patches_require_an_unbroken_chain_and_stay_bounded() {
         edit(&b, 0.9);
         assert!(post("/api/view", report).get("patch").is_none());
     });
+}
+
+#[test]
+fn mcp_project_preview_walkthrough_returns_real_images_without_scrubbing() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let guide = guide(20444);
+        let example = guide
+            .split_once("### Worked example")
+            .unwrap()
+            .1
+            .split_once("```json")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        let mut ids = BTreeMap::new();
+        let mut snapshots = Vec::new();
+        for line in example.lines().filter(|line| line.starts_with('{')) {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let name = request["name"].as_str().unwrap();
+            let mut args = request["arguments"].clone();
+            if let Some(id) = args["layer_id"].as_str() {
+                let id: &Value = ids.get(id).unwrap();
+                args["layer_id"] = id.clone();
+            }
+            let result = invoke(name, args);
+            assert_eq!(
+                result["isError"], false,
+                "{line} {}",
+                result["content"][0]["text"]
+            );
+            let meta = &result["structuredContent"];
+            if name == "layer_add" {
+                let layer = &meta["layer"];
+                ids.insert(
+                    layer["name"].as_str().unwrap().to_owned(),
+                    layer["id"].clone(),
+                );
+            } else if name == "project_preview" {
+                assert!(meta.get("image").is_none());
+                assert!(result["content"][0]["text"].as_str().unwrap().len() < 512);
+                let block = &result["content"][1];
+                assert_eq!(block["type"], "image");
+                assert_eq!(block["mimeType"], "image/png");
+                let bytes = STANDARD.decode(block["data"].as_str().unwrap()).unwrap();
+                let pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                    .unwrap()
+                    .into_rgba8();
+                assert_eq!(pixels.dimensions(), (480, 360));
+                snapshots.push(pixels);
+            }
+        }
+        assert_eq!(snapshots.len(), 4);
+        // Same frame before and after Box Blur, then the overshoot and settled pose.
+        assert!(snapshots.windows(2).all(|pair| pair[0] != pair[1]));
+        assert_eq!(
+            invoke("editor_get", json!({}))["structuredContent"]["project"]["frame"],
+            0
+        );
+        for args in [
+            json!({"frame":60}),
+            json!({"max_size":961}),
+            json!({"project_id":"wrong-project"}),
+            json!({"path":"external"}),
+        ] {
+            assert_eq!(invoke("project_preview", args)["isError"], true);
+        }
+    });
+}
+
+#[test]
+fn remote_gateway_requires_key_and_never_routes_storage() {
+    let run = |path: &str, headers: &str, stop: bool| {
+        let data = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let raw=format!("POST {path} HTTP/1.1\r\nHost: test.trycloudflare.com\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{data}", data.len());
+        let mut stream = Connection {
+            input: Cursor::new(raw.into_bytes()),
+            output: vec![],
+        };
+        serve_request(
+            &mut stream,
+            20343,
+            Some(("session", &AtomicBool::new(stop))),
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        String::from_utf8(stream.output).unwrap()
+    };
+    let auth = "Authorization: Bearer session\r\n";
+    assert!(run("/mcp", "", false).starts_with("HTTP/1.1 401"));
+    assert!(run("/mcp", "Authorization: Bearer invalid\r\n", false).starts_with("HTTP/1.1 401"));
+    assert!(run("/mcp", &format!("{auth}{auth}"), false).starts_with("HTTP/1.1 401"));
+    assert!(run("/api/storage", auth, false).starts_with("HTTP/1.1 405"));
+    assert!(run("/api/exports/files", auth, false).starts_with("HTTP/1.1 405"));
+    assert!(run("/mcp", auth, true).is_empty());
+    assert!(run("/mcp", auth, false).contains("\"result\":{}"));
 }

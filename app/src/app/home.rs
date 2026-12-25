@@ -71,10 +71,13 @@ pub(super) fn header(ui: &mut Ui, app: &mut MotionApp) {
     {
         app.settings_open = true;
     }
+    let mcp = Rect::from_center_size(pos2(r.left() + 68., mid.y), vec2(43., 32.));
+    app.connections.trigger(ui, mcp);
+    let mid = mid + vec2(21., 0.);
     let brand = if app.remote.active() {
         app.remote.badge(
             ui,
-            Rect::from_center_size(mid + vec2(0., 14.), vec2(r.width() - 96., 18.)),
+            Rect::from_center_size(mid + vec2(0., 14.), vec2(r.width() - 146., 18.)),
             true,
         );
         mid - vec2(0., 9.)
@@ -82,18 +85,20 @@ pub(super) fn header(ui: &mut Ui, app: &mut MotionApp) {
         mid
     };
     let name = p.text(
-        brand + vec2(15., -1.),
+        brand + vec2(if r.width() >= 276. { 15. } else { 0. }, -1.),
         Align2::CENTER_CENTER,
         "ExoAlight",
         theme::font_semibold(18.),
         ink(),
     );
-    widgets::paint_icon(
-        &p,
-        widgets::Icon::Brand,
-        Rect::from_center_size(pos2(name.left() - 18., brand.y), Vec2::splat(24.)),
-        ink(),
-    );
+    if r.width() >= 276. {
+        widgets::paint_icon(
+            &p,
+            widgets::Icon::Brand,
+            Rect::from_center_size(pos2(name.left() - 18., brand.y), Vec2::splat(24.)),
+            ink(),
+        );
+    }
     let avatar = pos2(r.right() - 25., mid.y);
     p.circle_filled(avatar, 15., Color32::from_rgb(94, 99, 118));
     p.circle_stroke(avatar - vec2(0., 4.), 4., Stroke::new(1.3, Color32::WHITE));

@@ -68,6 +68,7 @@ pub(super) fn extra() -> Vec<Value> {
         tool("effect_get","Read a bundled effect's parameters, bounds, choices and preset codes. Optional layer_id sets preset timing.",&["effect_type"],json!({"effect_type":string,"layer_id":string})),
         tool("effect_favorite","Set a project favorite. Omit preset for standard settings.",&["effect_type","favorite"],json!({"effect_type":string,"preset":string,"favorite":flag})),
         tool("layer_effect_update","Patch one effect. Merge parameters and replace keyframes per parameter. Move with zero-based index.",&["layer_id","effect_id"],json!({"layer_id":string,"effect_id":string,"enabled":flag,"strength":strength,"index":index,"parameters":object,"keyframes":object})),
+        tool("project_preview","Inspect the active composition as an MCP PNG image without seeking. Use before and after an edit. Optional project_id guards against a project switch. Defaults to the current frame and a 720px longest side.",&[],json!({"project_id":string,"frame":index,"max_size":{"type":"integer","minimum":64,"maximum":960}})),
         tool("frame_preview","Render one frame as a PNG data URL without moving the playhead. Defaults to current frame, at most 1024px on the longest side.",&[],json!({"frame":index,"max_size":{"type":"integer","minimum":64,"maximum":2048}})),
     ]
 }

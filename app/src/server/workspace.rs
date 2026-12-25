@@ -114,26 +114,45 @@ fn project_settings(a: &Value) -> Result<Value, String> {
     Ok(summary(&p))
 }
 
-fn preview(a: &Value) -> Result<Value, String> {
+fn preview(a: &Value, image: bool) -> Result<Value, String> {
     let mut p = active_project()?;
+    if a["project_id"].as_str().is_some_and(|id| id != p.id) {
+        return Err("Active project changed. Read editor_get before previewing.".into());
+    }
     embedded_only(&p)?;
-    let frame = a["frame"]
-        .as_u64()
-        .or_else(|| p.metadata.get(PLAYHEAD_KEY).and_then(Value::as_u64))
+    let current = p
+        .metadata
+        .get(PLAYHEAD_KEY)
+        .and_then(Value::as_u64)
         .unwrap_or(0);
+    let frame = a["frame"].as_u64().unwrap_or_else(|| {
+        // The editor can park at the exclusive end, one past the last image.
+        current.min(p.duration_frames.saturating_sub(1))
+    });
     if frame >= p.duration_frames {
         return Err("frame outside project, use 0 through duration_frames - 1".into());
     }
     p.metadata.insert(PLAYHEAD_KEY.into(), frame.into());
-    let scale =
-        (a["max_size"].as_u64().unwrap_or(1024) as f64 / p.width.max(p.height) as f64).min(1.);
+    let limit = a["max_size"]
+        .as_u64()
+        .unwrap_or(if image { 720 } else { 1024 });
+    let scale = (limit as f64 / p.width.max(p.height) as f64).min(1.);
     p.width = (p.width as f64 * scale).round().max(1.) as u32;
     p.height = (p.height as f64 * scale).round().max(1.) as u32;
-    let (w, h) = (p.width, p.height);
+    let mut result = json!({"frame":frame,"width":p.width,"height":p.height});
+    if image {
+        result["project_id"] = json!(p.id);
+    }
     let bytes = crate::export::preview_png(p)?;
-    Ok(
-        json!({"frame":frame,"width":w,"height":h,"data_url":format!("data:image/png;base64,{}",STANDARD.encode(bytes))}),
-    )
+    if image {
+        result["image"] = json!({"type":"image","mimeType":"image/png"});
+        result["image"]["data"] = Value::String(STANDARD.encode(bytes));
+    } else {
+        let mut url = String::from("data:image/png;base64,");
+        STANDARD.encode_string(bytes, &mut url);
+        result["data_url"] = Value::String(url);
+    }
+    Ok(result)
 }
 
 fn home(a: &Value) -> Result<Value, String> {
@@ -225,7 +244,7 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
             }
             import_project(p)?
         }
-        "frame_preview" => return preview(a),
+        "frame_preview" | "project_preview" => return preview(a, name == "project_preview"),
         _ => return edit(name, a),
     };
     view::send(json!({"page":"editor"}), Some(&p.id));
