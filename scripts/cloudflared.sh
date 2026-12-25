@@ -15,7 +15,7 @@ case "${EXOALIGHT_LOCAL_ONLY:-0}" in
     *) echo "EXOALIGHT_LOCAL_ONLY must be 0 or 1" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
-version=2026.12.2
+version=$(cat packaging/cloudflared.version)
 repo=https://github.com/cloudflare/cloudflared
 cache="$PWD/target/cloudflared/$version"
 mkdir -p "$cache"
@@ -45,12 +45,9 @@ src="$tmp/cloudflared-$version"
 [[ -s "$src/LICENSE" ]] || { echo "Missing upstream LICENSE" >&2; exit 1; }
 if [[ "$platform" == deb ]]; then
     arch=$(dpkg --print-architecture)
-    case "$arch" in
-        amd64) sha=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 ;;
-        arm64) sha=4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947 ;;
-        *) echo "No pinned cloudflared package for $arch." >&2; exit 1 ;;
-    esac
     asset=cloudflared-linux-$arch
+    sha=$(awk -v name="$asset" '$2==name {print $1}' packaging/linux/cloudflared.sha256)
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "No pinned cloudflared package for $arch." >&2; exit 1; }
     fetch "$repo/releases/download/$version/$asset" "$asset" "$sha"
     install -Dm755 "$cache/$asset" "$stage/usr/lib/exoalight/cloudflared"
     "$stage/usr/lib/exoalight/cloudflared" --version | grep -F "$version"

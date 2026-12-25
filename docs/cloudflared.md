@@ -12,7 +12,16 @@ Both scripts include a private copy of cloudflared by default. Installation
 does not register a system service. The editor starts the helper only for
 a tunnel session. A plain `cargo build --release` compiles the editor alone.
 For an unpackaged desktop build, put cloudflared beside the executable or
-on PATH.
+on PATH. On Linux x86_64 and ARM64, **MCP → Install cloudflared** downloads
+the pinned release from GitHub and verifies its SHA-256 before installing
+a private executable under `~/.local/share/ExoAlight/bin`. This requires
+curl and a working HTTPS connection. It does not start a tunnel. If you
+already installed the helper in `~/.local/bin`, choose **Check again**.
+The editor checks both locations even when the launcher omits them from PATH.
+
+Select **Start temporary tunnel** to share the active project, then use
+**Test remote** to verify the connection. A local MCP test checks only the
+loopback listener. To end remote access, press **Stop tunnel**.
 
 ## How the helper gets into the package
 

@@ -3505,7 +3505,7 @@ impl MotionApp {
                                 )
                                 .clicked()
                             {
-                                self.connections.open = true;
+                                self.connections.open_panel();
                             }
                         }
                         if !tool && !selected && state.group_path.is_empty() {

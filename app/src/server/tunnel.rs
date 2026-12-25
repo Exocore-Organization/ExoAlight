@@ -18,32 +18,13 @@ impl Drop for Tunnel {
     }
 }
 
-fn binary() -> PathBuf {
-    #[cfg(target_os = "android")]
-    {
-        PathBuf::from(env::var_os("EXOALIGHT_NATIVE_LIB_DIR").unwrap_or_default())
-            .join("libcloudflared.so")
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let name = if cfg!(windows) {
-            "cloudflared.exe"
-        } else {
-            "cloudflared"
-        };
-        if let Ok(exe) = env::current_exe() {
-            let beside = exe.with_file_name(name);
-            if beside.is_file() {
-                return beside;
-            }
-        }
-        let packaged = PathBuf::from("/usr/lib/exoalight/cloudflared");
-        if packaged.is_file() {
-            return packaged;
-        }
-        PathBuf::from(name)
-    }
-}
+mod helper;
+pub(crate) use helper::binary;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use helper::install;
 
 fn tunnel_url(line: &str) -> Option<String> {
     let (_, rest) = line.split_once("https://")?;
@@ -73,6 +54,7 @@ impl Drop for Process {
 
 impl Tunnel {
     pub(crate) fn start(ctx: eframe::egui::Context, port: u16) -> Result<Self, String> {
+        let executable = binary().ok_or("Cloudflared is missing or not executable.")?;
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| "Cannot generate a session key")?;
         let token: String = bytes.iter().map(|v| format!("{v:02x}")).collect();
@@ -87,7 +69,7 @@ impl Tunnel {
                     let listener = bind_local_listener(0).map_err(|e| e.to_string())?;
                     let addr = listener.local_addr().map_err(|e| e.to_string())?;
                     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-                    let mut cmd = Command::new(binary());
+                    let mut cmd = Command::new(executable);
                     // Ignore inherited named-tunnel settings and user's existing credentials.
                     for (name, _) in env::vars_os() {
                         if name.to_string_lossy().starts_with("TUNNEL_") {
@@ -107,11 +89,10 @@ impl Tunnel {
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::piped());
-                    let mut child = Process(cmd.spawn().map_err(|e| {
-                        format!(
-                            "Could not start cloudflared. Install the tunnel-enabled build. {e}"
-                        )
-                    })?);
+                    let mut child = Process(
+                        cmd.spawn()
+                            .map_err(|e| format!("Cloudflared could not run. {e}"))?,
+                    );
                     let log = child.0.stderr.take().unwrap();
                     let (tx, rx) = mpsc::sync_channel(1);
                     std::thread::Builder::new()

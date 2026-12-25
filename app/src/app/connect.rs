@@ -1,6 +1,6 @@
 //! One connection panel shared by the project library and editor.
 use super::*;
-use crate::server::tunnel::Tunnel;
+use crate::server::tunnel::{self as helper, Tunnel};
 use semver::Version;
 use serde_json::{json, Value};
 use std::{
@@ -135,6 +135,58 @@ fn auto_path() -> PathBuf {
     crate::server::projects_dir().join(".mcp-tunnel-on-launch")
 }
 
+fn section(ui: &mut egui::Ui, title: &str, status: &str, live: bool) {
+    let p = theme::palette();
+    let color = if live { p.accent } else { p.text_muted };
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title)
+                .font(theme::font_semibold(15.))
+                .color(p.text),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            egui::Frame::new()
+                .fill(color.gamma_multiply(0.10))
+                .corner_radius(12)
+                .inner_margin(egui::Margin::symmetric(9, 4))
+                .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 12.;
+                    ui.label(
+                        RichText::new(status)
+                            .color(color)
+                            .font(theme::font_semibold(11.)),
+                    );
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(6., 6.), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3., color);
+                });
+        });
+    });
+}
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .font(theme::font_regular(12.5))
+                .color(theme::palette().text_muted),
+        )
+        .wrap(),
+    );
+}
+fn primary(ui: &mut egui::Ui, label: &str, stop: bool) -> bool {
+    let p = theme::palette();
+    let text = RichText::new(label)
+        .font(theme::font_semibold(13.))
+        .color(if stop { p.danger } else { p.panel });
+    ui.add_sized(
+        [ui.available_width(), 38.],
+        egui::Button::new(text)
+            .fill(if stop { p.danger_soft } else { p.accent })
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(9),
+    )
+    .clicked()
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
@@ -143,8 +195,10 @@ pub(super) struct Panel {
     auto: bool,
     tunnel: Option<Tunnel>,
     checking: Option<Receiver<Response<Option<Version>>>>,
-    testing: Option<Receiver<Response<String>>>,
-    notice: String,
+    testing: Option<(bool, Receiver<Response<String>>)>,
+    installing: Option<Receiver<Response<()>>>,
+    has_helper: bool,
+    notes: [Option<Response<String>>; 2],
     pub(super) update_status: String,
     available: Option<Version>,
 }
@@ -156,7 +210,7 @@ impl Panel {
         if owner {
             #[cfg(target_os = "android")]
             if let Err(e) = crate::android::set_keep_alive(true) {
-                self.notice = e
+                self.feedback(false, Err(e))
             }
             self.auto = auto_path().is_file();
             if self.auto {
@@ -172,15 +226,24 @@ impl Panel {
     }
     fn connect(&mut self, ctx: &egui::Context) {
         let Some(port) = self.port else { return };
-        self.notice.clear();
+        self.notes[1] = None;
+        self.has_helper = helper::binary().is_some();
+        if !self.has_helper {
+            return;
+        }
         // A Stop notification may have arrived while no tunnel was running.
         #[cfg(target_os = "android")]
         let _ = crate::android::take_tunnel_stop();
         match Tunnel::start(ctx.clone(), port) {
             Ok(t) => self.tunnel = Some(t),
-            Err(e) => self.notice = e,
+            Err(e) => self.feedback(true, Err(e)),
         }
     }
+    pub(super) fn open_panel(&mut self) {
+        self.has_helper = helper::binary().is_some();
+        self.open = true;
+    }
+
     pub(super) fn trigger(&mut self, ui: &mut egui::Ui, r: egui::Rect) -> bool {
         let live = self.tunnel.as_ref().is_some_and(|t| t.url.is_some());
         let accent = theme::palette().accent;
@@ -199,129 +262,341 @@ impl Panel {
             .corner_radius(9.),
         );
         if response.on_hover_text("Connect an AI editor").clicked() {
-            self.open = true;
+            self.open_panel();
             return true;
         }
         false
     }
-    fn copy(&mut self, ctx: &egui::Context, text: String) {
+    fn copy(&mut self, ctx: &egui::Context, text: String, remote: bool, label: &str) {
         #[cfg(target_os = "android")]
         {
             let _ = ctx;
             if let Err(e) = crate::android::copy_text(&text) {
-                self.notice = e;
+                self.feedback(remote, Err(e));
                 return;
             }
         }
         #[cfg(not(target_os = "android"))]
         ctx.copy_text(text);
-        self.notice = "Copied to clipboard".into();
+        self.feedback(remote, Ok(format!("{label} copied")));
     }
-    fn contents(&mut self, ui: &mut egui::Ui) {
+    fn feedback(&mut self, remote: bool, result: Response<String>) {
+        self.notes[remote as usize] = Some(result);
+    }
+    fn feedback_ui(&self, ui: &mut egui::Ui, remote: bool) {
+        let p = theme::palette();
+        if let Some(note) = &self.notes[remote as usize] {
+            let (text, color) = match note {
+                Ok(msg) => (msg, p.accent),
+                Err(msg) => (msg, p.danger),
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(text)
+                        .font(theme::font_medium(12.))
+                        .color(color),
+                )
+                .wrap(),
+            );
+        }
+    }
+    fn endpoint(&mut self, ui: &mut egui::Ui, port: u16, remote: bool, url: String) {
         let ctx = ui.ctx().clone();
-        let Some(port) = self.port else {
-            ui.label("MCP could not start. Check the local port and restart the editor.");
-            return;
-        };
-        let local = format!("http://127.0.0.1:{port}/mcp");
-        ui.strong("On this device");
-        ui.monospace(&local);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Copy URL").clicked() {
-                self.copy(&ctx, local.clone())
-            }
-            if ui.button("Copy docs").clicked() {
-                self.copy(&ctx, format!("{local}/docs"))
-            }
-            if ui
-                .add_enabled(self.testing.is_none(), egui::Button::new("Test MCP"))
+        let p = theme::palette();
+        egui::Frame::new()
+            .fill(p.input_bg)
+            .inner_margin(8)
+            .corner_radius(7)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&url)
+                            .font(theme::font_mono(if ui.available_width() < 200. {
+                                10.
+                            } else {
+                                12.
+                            }))
+                            .color(p.text),
+                    )
+                    .wrap(),
+                );
+            });
+        let pending = self.testing.as_ref().is_some_and(|(r, _)| *r == remote);
+        let compact = ui.available_width() < 244.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let w = ((ui.available_width() - 10.) / 3.).floor();
+            let action = |ui: &mut egui::Ui, label: &str, primary: bool| {
+                let text = RichText::new(label)
+                    .font(theme::font_semibold(if compact { 10.5 } else { 12. }))
+                    .color(if primary { p.accent } else { p.text });
+                ui.add_sized(
+                    [w, 34.],
+                    egui::Button::new(text)
+                        .corner_radius(8)
+                        .fill(if primary {
+                            p.accent.gamma_multiply(0.12)
+                        } else {
+                            p.card
+                        })
+                        .stroke(if primary {
+                            egui::Stroke::NONE
+                        } else {
+                            egui::Stroke::new(1., p.border)
+                        }),
+                )
                 .clicked()
-            {
-                self.testing = Some(worker(&ctx, move || test(port, None)));
+            };
+            if action(ui, "Copy URL", true) {
+                self.copy(&ctx, url.clone(), remote, "URL")
             }
-        });
-        if self.owner {
-            #[cfg(target_os = "android")]
-            {
-                let mut keep = crate::android::keep_alive_active();
-                if ui
-                    .checkbox(&mut keep, "Keep MCP active in the background")
-                    .changed()
-                {
-                    if let Err(e) = crate::android::set_keep_alive(keep) {
-                        self.notice = e
+            if remote {
+                if action(ui, if compact { "Token" } else { "Copy token" }, false) {
+                    if let Some(t) = &self.tunnel {
+                        self.copy(&ctx, t.token.clone(), true, "Token")
                     }
                 }
+            } else if action(ui, if compact { "Docs" } else { "Copy docs" }, false) {
+                self.copy(&ctx, format!("{url}/docs"), false, "Docs link")
             }
-            ui.separator();
-            ui.strong("Cloudflare Quick Tunnel");
-            ui.label("Trusted AI clients with your URL and bearer token can view and edit the active project. Traffic passes through Cloudflare.");
-            if let Some(t) = &self.tunnel {
-                let ready = t.url.clone();
-                if let Some(url) = ready {
-                    let key = t.token.clone();
-                    ui.add(egui::Label::new(RichText::new(&url).monospace()).wrap());
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Copy URL").clicked() {
-                            self.copy(&ctx, url.clone())
-                        }
-                        if ui.button("Copy token").clicked() {
-                            self.copy(&ctx, key.clone())
-                        }
-                        if ui
-                            .add_enabled(self.testing.is_none(), egui::Button::new("Test remote"))
-                            .clicked()
-                        {
-                            self.testing = Some(worker(&ctx, move || test(port, Some((url, key)))));
-                        }
-                    });
+            let label = if pending {
+                "Testing…"
+            } else if compact {
+                "Test"
+            } else if remote {
+                "Test remote"
+            } else {
+                "Test MCP"
+            };
+            if ui
+                .add_enabled_ui(self.testing.is_none(), |ui| action(ui, label, false))
+                .inner
+            {
+                self.notes[remote as usize] = None;
+                let credentials = if remote {
+                    self.tunnel.as_ref().map(|t| (url, t.token.clone()))
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Connecting…");
-                    });
+                    None
+                };
+                self.testing = Some((remote, worker(&ctx, move || test(port, credentials))));
+            }
+        });
+    }
+    fn contents(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette();
+        let card = egui::Frame::new()
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1., p.border))
+            .corner_radius(14)
+            .inner_margin(12);
+        let width = ui.available_width();
+        card.show(ui, |ui| {
+            ui.set_width(width - 26.);
+            section(
+                ui,
+                "This device",
+                if self.port.is_some() {
+                    "Local"
+                } else {
+                    "Offline"
+                },
+                self.port.is_some(),
+            );
+            if let Some(port) = self.port {
+                self.endpoint(ui, port, false, format!("http://127.0.0.1:{port}/mcp"));
+                #[cfg(target_os = "android")]
+                if self.owner {
+                    let mut keep = crate::android::keep_alive_active();
+                    if ui
+                        .checkbox(&mut keep, "Keep MCP active in the background")
+                        .changed()
+                    {
+                        if let Err(e) = crate::android::set_keep_alive(keep) {
+                            self.feedback(false, Err(e))
+                        }
+                    }
                 }
-                if ui.button("Stop tunnel").clicked() {
-                    self.tunnel = None;
+            } else {
+                hint(
+                    ui,
+                    "MCP could not start. Check the local port and restart the editor.",
+                );
+            }
+            self.feedback_ui(ui, false);
+        });
+        let Some(port) = self.port else { return };
+        card.show(ui, |ui| {
+            ui.set_width(width - 26.);
+            self.cloudflare(ui, port);
+        });
+    }
+    fn cloudflare(&mut self, ui: &mut egui::Ui, port: u16) {
+        let ctx = ui.ctx().clone();
+        let url = self.tunnel.as_ref().and_then(|t| t.url.clone());
+        let status = if !self.owner {
+            "Shared"
+        } else if url.is_some() {
+            "Live"
+        } else if self.tunnel.is_some() {
+            "Starting"
+        } else if self.installing.is_some() {
+            "Installing"
+        } else if !self.has_helper {
+            "Setup"
+        } else {
+            "Off"
+        };
+        section(ui, "Cloudflare", status, url.is_some());
+        if !self.owner {
+            hint(ui, "Manage remote access in the first ExoAlight window.");
+            return;
+        }
+        if self.tunnel.is_some() {
+            if let Some(url) = url {
+                self.endpoint(ui, port, true, url);
+                hint(ui,"Use the token as a Bearer credential. Anyone with both details can edit the open project.");
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    hint(ui, "Requesting a temporary link…");
+                });
+            }
+            if primary(ui, "Stop tunnel", true) {
+                self.tunnel = None;
+                if self.testing.as_ref().is_some_and(|(remote, _)| *remote) {
                     self.testing = None;
-                    self.notice = "Tunnel stopped".into();
                 }
-            } else if ui.button("Start temporary tunnel").clicked() {
+                self.notes[1] = None;
+            }
+        } else if self.has_helper {
+            hint(ui,"Share the open project with a trusted AI client using a temporary URL and a private token.");
+            if primary(ui, "Start temporary tunnel", false) {
                 self.connect(&ctx)
             }
-            if ui
-                .checkbox(&mut self.auto, "Start a new tunnel each launch")
-                .changed()
-            {
-                let path = auto_path();
-                let written = if self.auto {
-                    std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| {
-                        std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(path)
-                            .map(drop)
-                    })
-                } else {
-                    std::fs::remove_file(path)
-                };
-                if let Err(err) = written {
-                    self.auto = !self.auto;
-                    self.notice = err.to_string()
-                } else if self.auto && self.tunnel.is_none() {
-                    self.connect(&ctx)
+        } else if self.installing.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                hint(ui, "Downloading and verifying cloudflared…");
+            });
+        } else {
+            self.setup(ui);
+        }
+        self.feedback_ui(ui, true);
+        ui.separator();
+        let can_change = self.has_helper || self.auto;
+        let start = ui.add_enabled_ui(can_change, |ui| {
+            let p = theme::palette();
+            let (r, response) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.), egui::Sense::click());
+            let title = if r.width() < 224. {
+                "Start on launch"
+            } else {
+                "New tunnel each launch"
+            };
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, can_change, self.auto, title)
+            });
+            ui.painter().text(
+                r.left_center(),
+                egui::Align2::LEFT_CENTER,
+                title,
+                theme::font_medium(12.),
+                p.text,
+            );
+            let center = r.right_center() - Vec2::X * 18.;
+            ui.painter().rect_filled(
+                egui::Rect::from_center_size(center, Vec2::new(36., 20.)),
+                10,
+                if self.auto { p.accent } else { p.text_dim },
+            );
+            let t = ui.ctx().animate_bool(response.id, self.auto);
+            ui.painter().circle_filled(
+                center + (t - 0.5) * Vec2::X * 16.,
+                7.,
+                if self.auto { p.panel } else { Color32::WHITE },
+            );
+            response
+                .on_hover_text("Start a new tunnel each launch")
+                .clicked()
+        });
+        if start.inner {
+            self.auto = !self.auto;
+            let path = auto_path();
+            let written = if self.auto {
+                std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)
+                        .map(drop)
+                })
+            } else {
+                std::fs::remove_file(path)
+            };
+            if let Err(err) = written {
+                self.auto = !self.auto;
+                self.feedback(true, Err(err.to_string()));
+            } else if self.auto && self.tunnel.is_none() {
+                self.connect(&ctx)
+            }
+        }
+    }
+    fn setup(&mut self, ui: &mut egui::Ui) {
+        #[cfg(not(target_os = "android"))]
+        let ctx = ui.ctx().clone();
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            hint(ui,"Remote access needs cloudflared. Download a verified copy from GitHub for this user.");
+            if primary(ui, "Install cloudflared", false) {
+                self.notes[1] = None;
+                self.installing = Some(worker(&ctx, helper::install));
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            hint(ui,"This APK needs the bundled cloudflared helper. Install the full APK for your current variant.");
+            if primary(ui, "Open GitHub releases", false) {
+                if let Err(e) = crate::android::open_url(RELEASES) {
+                    self.feedback(true, Err(e))
                 }
             }
-        } else {
-            ui.label("Manage the tunnel in the first ExoAlight window.");
         }
-        if self.testing.is_some() {
-            ui.label("Testing connection…");
-        } else if !self.notice.is_empty() {
-            ui.label(&self.notice);
+        #[cfg(not(any(
+            target_os = "android",
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        {
+            hint(
+                ui,
+                "Install cloudflared beside ExoAlight or on PATH, then check again.",
+            );
+            if primary(ui, "Get cloudflared", false) {
+                ctx.open_url(egui::OpenUrl::new_tab(
+                    "https://github.com/cloudflare/cloudflared/releases/latest",
+                ));
+            }
         }
-        ui.separator();
-        ui.label("Try asking your AI to preview the current frame, soften the entry with Box Blur, then check the next keyframe.");
+        if ui
+            .add_sized(
+                [ui.available_width(), 30.],
+                egui::Button::new("Check again").corner_radius(8),
+            )
+            .clicked()
+        {
+            self.has_helper = helper::binary().is_some();
+            self.notes[1] = if self.has_helper {
+                None
+            } else {
+                Some(Err("Executable not found.".into()))
+            };
+        }
     }
     pub(super) fn show(&mut self, ctx: &egui::Context, home: bool) {
         if let Some(result) = self.checking.as_ref().and_then(|r| r.try_recv().ok()) {
@@ -335,35 +610,62 @@ impl Panel {
                 Err(_) => "Couldn’t check GitHub. Try again later.".to_owned(),
             }
         }
-        if let Some(result) = self.testing.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some((remote, result)) = self
+            .testing
+            .as_ref()
+            .and_then(|(remote, r)| r.try_recv().ok().map(|v| (*remote, v)))
+        {
             self.testing = None;
-            self.notice = result.unwrap_or_else(|e| e);
+            self.feedback(remote, result);
+        }
+        if let Some(result) = self.installing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.installing = None;
+            self.has_helper = helper::binary().is_some();
+            self.feedback(true, result.map(|_| "Cloudflared installed".to_owned()));
         }
         if let Some(tunnel) = &mut self.tunnel {
             if let Err(e) = tunnel.poll() {
-                self.notice = e;
+                self.feedback(true, Err(e));
                 self.tunnel = None;
                 self.testing = None;
             }
         }
-        let width = (ctx.content_rect().width() - 44.).clamp(130., 386.);
+        let width = (ctx.content_rect().width() - 48.).clamp(136., 402.);
         if self.open {
-            let modal = egui::Modal::new(egui::Id::unique("connection-panel")).show(ctx, |ui| {
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.heading("MCP connections");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            self.open = false
-                        }
+            let p = theme::palette();
+            let modal = egui::Modal::new(egui::Id::unique("connection-panel"))
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.panel_alt)
+                        .inner_margin(14)
+                        .corner_radius(19)
+                        .stroke(egui::Stroke::new(1., p.border)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(width);
+                    // A modal starts at 400 points tall. Allow all controls to
+                    // fit when there is room and scroll only on short screens.
+                    ui.set_max_height((ctx.content_rect().height() - 48.).max(120.));
+                    ui.style_mut().interaction.selectable_labels = false;
+                    ui.spacing_mut().item_spacing = egui::vec2(7., 9.);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("MCP connections")
+                                .font(theme::font_bold(if width < 236. { 16. } else { 19. }))
+                                .color(p.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::icon_button(ui, widgets::Icon::Close, false, "Close")
+                                .clicked()
+                            {
+                                self.open = false
+                            }
+                        });
                     });
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() - 91.).max(70.))
+                        .show(ui, |ui| self.contents(ui));
                 });
-                ui.spacing_mut().item_spacing.y = 9.;
-                ui.spacing_mut().interact_size.y = 32.;
-                egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 98.).max(70.))
-                    .show(ui, |ui| self.contents(ui));
-            });
             if modal.should_close() {
                 self.open = false
             }
@@ -402,6 +704,65 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_preserves_actions_in_narrow_layouts() {
+        for (w, h, helper) in [
+            (258, 574, true),
+            (360, 716, false),
+            (540, 480, true),
+            (700, 650, true),
+        ] {
+            let ctx = egui::Context::default();
+            if w == 360 || w == 700 {
+                theme::apply(&ctx)
+            } else {
+                theme::apply_light(&ctx)
+            }
+            let mut panel = Panel {
+                open: true,
+                port: Some(20343),
+                owner: true,
+                has_helper: helper,
+                auto: w == 700,
+                ..Default::default()
+            };
+            let size = Vec2::new(w as f32, h as f32);
+            let mut labels = Vec::new();
+            for n in 0..5 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(n as f64 * 0.15),
+                        ..Default::default()
+                    },
+                    |_ui| panel.show(&ctx, true),
+                );
+                if n == 4 {
+                    for s in &out.shapes {
+                        if let egui::Shape::Text(t) = &s.shape {
+                            labels.push((
+                                t.galley.text().to_string(),
+                                egui::Rect::from_min_size(t.pos, t.galley.size()),
+                            ));
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            assert!(labels.iter().any(|(s, _)| s == "Copy URL"), "{labels:?}");
+            assert_eq!(
+                labels.iter().any(|(s, _)| s == "Start temporary tunnel"),
+                helper
+            );
+            for (label, r) in labels {
+                assert!(
+                    r.left() >= 0. && r.right() <= size.x && r.top() >= 0. && r.bottom() <= size.y,
+                    "{size:?}: {label} at {r:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_newer_stable_releases_prompt() {
         for tag in ["v0.2.9", "v0.3.0", "v0.4.0-rc.1"] {
