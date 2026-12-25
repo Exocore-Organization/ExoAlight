@@ -157,7 +157,12 @@ impl Review {
             match result {
                 Ok(path) => {
                     self.note = format!(
-                        "Saved to Exports · {}",
+                        "Saved to {} · {}",
+                        if cfg!(target_os = "android") {
+                            "DCIM/ExoAlight"
+                        } else {
+                            "Exports"
+                        },
                         path.file_name().unwrap_or_default().to_string_lossy()
                     );
                     self.saved = Some(path);
@@ -421,6 +426,15 @@ impl Review {
     }
 }
 
+#[cfg(target_os = "android")]
+fn reveal(_path: &std::path::Path) -> Result<(), String> {
+    crate::android::with_activity("No Android file manager available", |env, activity| {
+        env.call_method(activity, "showExports", "()V", &[])
+            .map(|_| ())
+    })
+}
+
+#[cfg(not(target_os = "android"))]
 fn reveal(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let child = std::process::Command::new("explorer.exe")

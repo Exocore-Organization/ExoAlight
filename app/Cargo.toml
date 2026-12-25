@@ -10,6 +10,9 @@ default-run = "exoalight"
 name = "exoalight"
 path = "src/main.rs"
 
+[dev-dependencies]
+gif = { version = "0.14.2", default-features = false, features = ["std","raii_no_panic"] }
+
 [dependencies]
 getrandom = "0.4.4"
 semver = "1.0.28"
@@ -41,3 +44,5 @@ rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", 
 eframe = { version = "0.38.1", default-features = false, features = ["android-native-activity"] }
 android-activity = { version = "0.6.2", features = ["native-activity"] }
 jni = "0.21.1"
+bytemuck = "1.25"
+gif = { version = "0.14.2", default-features = false, features = ["std","raii_no_panic"] }

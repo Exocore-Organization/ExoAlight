@@ -12,6 +12,8 @@ struct Ticket {
     canceled: bool,
     reused: bool,
     preview: bool,
+    #[cfg(target_os = "android")]
+    public: Option<PathBuf>,
 }
 static JOBS: Mutex<Vec<Ticket>> = Mutex::new(Vec::new());
 
@@ -116,21 +118,26 @@ pub(crate) fn save_preview(source: &Path, title: &str) -> Result<PathBuf, String
     if source.parent() != Some(&cache_dir) || !cache::valid(source) {
         return Err("The preview is no longer available. Export again.".into());
     }
-    let dir = checked_dir("Exports")?;
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
         .ok_or("Missing format")?;
-    let dest = target(&dir, title, ext)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
-    let copied = std::io::copy(&mut input, &mut file).map_err(|e| e.to_string())?;
-    if copied != input.metadata().map_err(|e| e.to_string())?.len() {
-        return Err("Incomplete export copy".into());
+    #[cfg(target_os = "android")]
+    return crate::android::publish_export(source, &format!("{}.{ext}", file_name(title)));
+    #[cfg(not(target_os = "android"))]
+    {
+        let dir = checked_dir("Exports")?;
+        let dest = target(&dir, title, ext)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut input, &mut file).map_err(|e| e.to_string())?;
+        if copied != input.metadata().map_err(|e| e.to_string())?.len() {
+            return Err("Incomplete export copy".into());
+        }
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        file.persist_noclobber(&dest).map_err(|e| e.to_string())?;
+        Ok(dest)
     }
-    file.as_file().sync_all().map_err(|e| e.to_string())?;
-    file.persist_noclobber(&dest).map_err(|e| e.to_string())?;
-    Ok(dest)
 }
 
 fn progress(id: &str, fraction: f32) -> Result<(), String> {
@@ -212,6 +219,19 @@ fn render(p: Project, format: Format, id: &str, preview: bool) -> Result<PathBuf
     if preview {
         cache::prune(&dir, &dest);
     }
+    #[cfg(target_os = "android")]
+    if !preview {
+        // Preserve the private result for the bounded MCP download route.
+        let saved = crate::android::publish_export(&dest, &format!("{}.{ext}", file_name(&title)))?;
+        if let Some(ticket) = JOBS
+            .lock()
+            .map_err(|_| "Export list unavailable")?
+            .iter_mut()
+            .find(|t| t.id == id)
+        {
+            ticket.public = Some(saved);
+        }
+    }
     Ok(dest)
 }
 
@@ -256,6 +276,8 @@ fn enqueue(p: Project, kind: &str, preview: bool) -> Result<Value, String> {
         preview,
         reused: false,
         canceled: false,
+        #[cfg(target_os = "android")]
+        public: None,
     });
     let work = id.clone();
     if let Err(e) = thread::Builder::new()
@@ -281,9 +303,15 @@ pub(crate) fn status(id: &str) -> Result<Value, String> {
         .find(|t| t.id == id)
         .ok_or("This export is no longer available")?;
     match &t.result {
-        Some(Ok(path)) => Ok(
-            json!({"id":id,"progress":100,"reused":t.reused,"file":path.file_name().unwrap_or_default().to_string_lossy(),"path":path,"bytes":fs::metadata(path).map(|m|m.len()).unwrap_or(0)}),
-        ),
+        Some(Ok(path)) => {
+            #[cfg(target_os = "android")]
+            let display = t.public.as_ref().unwrap_or(path);
+            #[cfg(not(target_os = "android"))]
+            let display = path;
+            Ok(
+                json!({"id":id,"progress":100,"reused":t.reused,"file":display.file_name().unwrap_or_default().to_string_lossy(),"path":display,"bytes":fs::metadata(path).map_err(|e|e.to_string())?.len()}),
+            )
+        }
         Some(Err(e)) => Err(e.clone()),
         None => Ok(json!({"id":id,"progress":t.progress})),
     }

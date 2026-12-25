@@ -1,4 +1,5 @@
 //! NativeActivity runs the same editor. Keep SAF I/O off both UI threads.
+pub(crate) mod movie;
 use eframe::egui;
 use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
@@ -80,7 +81,7 @@ pub(crate) fn keep_alive_active() -> bool {
 }
 
 // Do not hold ACTIVITY across JNI calls. They may block or re-enter native code.
-fn with_activity<T>(
+pub(crate) fn with_activity<T>(
     error: &str,
     call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
@@ -267,4 +268,26 @@ pub fn poll() -> Option<(Import, ResultFile)> {
         Err(_) => Err("File picker interrupted".into()),
     };
     Some((pending.take()?.0, result))
+}
+
+/// Called by the background save/export worker only, never the activity UI.
+pub(crate) fn publish_export(path: &std::path::Path, name: &str) -> Result<PathBuf, String> {
+    let result: String = with_activity("Cannot save to DCIM/ExoAlight", |env, activity| {
+        let path = env.new_string(path.to_string_lossy())?;
+        let name = env.new_string(name)?;
+        let answer = env
+            .call_method(
+                activity,
+                "publishExport",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[(&path).into(), (&name).into()],
+            )?
+            .l()?;
+        let text: String = env.get_string(&JString::from(answer))?.into();
+        Ok(text)
+    })?;
+    match result.strip_prefix('!') {
+        Some(e) => Err(e.into()),
+        None => Ok(PathBuf::from(result)),
+    }
 }

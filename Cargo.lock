@@ -797,10 +797,12 @@ version = "0.3.0"
 dependencies = [
  "android-activity",
  "base64",
+ "bytemuck",
  "eframe",
  "exoalight-raster",
  "exoalight-shared",
  "getrandom",
+ "gif",
  "image",
  "jni 0.21.1",
  "quick-xml",
@@ -1008,6 +1010,15 @@ dependencies = [
  "libc",
  "r-efi",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "weezl",
 ]
 
 [[package]]

@@ -86,7 +86,7 @@ grep -w ANativeActivity_onCreate symbols
 grep -w Java_org_exocore_exoalight_EditorActivity_bind symbols
 "$tools/aapt2" compile --dir "$src/res" -o resources.zip
 "$tools/aapt2" link -I "$platform" --manifest "$manifest" "${link[@]}" -o base.apk resources.zip
-javac --release 11 -classpath "$platform" -d classes "$src/EditorActivity.java"
+javac --release 11 -classpath "$platform" -d classes "$src"/*.java
 "$tools/d8" "--$variant" --lib "$platform" --min-api 28 --output . classes/org/exocore/exoalight/*.class
 payload=(classes.dex "lib/arm64-v8a/$so")
 if [[ ${EXOALIGHT_LOCAL_ONLY:-0} != 1 ]]; then

@@ -33,7 +33,22 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Native editor with a scoped Storage Access Framework document picker. */
 public final class EditorActivity extends NativeActivity {
+    private final ExportFiles exports = new ExportFiles(this);
+    public String publishExport(String path,String name) { return exports.publish(path,name); }
     static { System.loadLibrary("exoalight_app"); }
+    public Object openVideoReader(String path, int width, int height) throws IOException {
+        return new VideoReader(path, width, height);
+    }
+    public Object openVideoWriter(String path, int w, int h, float fps, String audio, boolean copy) throws IOException {
+        return new VideoWriter(path, w, h, fps, audio, copy);
+    }
+    public void showExports() {
+        Intent folder = new Intent(Intent.ACTION_VIEW);
+        folder.setDataAndType(android.provider.DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents","primary:DCIM/ExoAlight"),
+            android.provider.DocumentsContract.Document.MIME_TYPE_DIR);
+        startActivity(folder);
+    }
     private native void bind(boolean attach);
     private native void safeArea(int left, int top, int right, int bottom);
 
@@ -97,6 +112,7 @@ public final class EditorActivity extends NativeActivity {
 
     @Override protected void onDestroy() {
         stopKeepAlive();
+        exports.cancel();
         bind(false);
         Choice choice = pending.getAndSet(null);
         if (choice != null) choice.ready.countDown();
@@ -299,6 +315,7 @@ public final class EditorActivity extends NativeActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        exports.result(request, result, data);
         Choice choice = pending.get();
         if (request == REQUEST && choice != null) {
             if (result == RESULT_OK) choice.result = data;

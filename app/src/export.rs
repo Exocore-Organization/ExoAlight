@@ -119,14 +119,11 @@ impl Renderer {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+mod phone;
 pub mod native {
     use super::*;
-    use std::{
-        io::Write,
-        path::Path,
-        process::{Command, Stdio},
-    };
-
+    use std::path::Path;
     pub(crate) fn write_frames(
         project: Project,
         format: Format,
@@ -134,9 +131,6 @@ pub mod native {
         mut progress: impl FnMut(f32) -> Result<(), String>,
     ) -> Result<(), String> {
         progress(0.)?;
-        let count = project.duration_frames.max(1);
-        let rate = project.frame_rate;
-        let size = format!("{}x{}", project.width, project.height);
         let mut renderer = Renderer::new(project)?;
         if format == Format::Png {
             return renderer
@@ -144,12 +138,49 @@ pub mod native {
                 .save_with_format(path, image::ImageFormat::Png)
                 .map_err(|e| e.to_string());
         }
-        let _audio_input;
-        let mut child = if format == Format::Sequence {
+        if format == Format::Sequence {
             std::fs::create_dir(path)
                 .map_err(|e| format!("Cannot create a new sequence directory: {e}"))?;
-            None
-        } else {
+            let p = &renderer.state.project;
+            let count = p.duration_frames.max(1);
+            let mut image = image::RgbaImage::new(p.width, p.height);
+            for frame in 0..count {
+                renderer.state.seek(frame as f32 / renderer.state.fps());
+                renderer.render_into(&mut image)?;
+                image
+                    .save(path.join(format!("{frame:06}.png")))
+                    .map_err(|e| e.to_string())?;
+                progress((frame + 1) as f32 / count as f32)?;
+            }
+            return Ok(());
+        }
+        #[cfg(target_os = "android")]
+        match format {
+            Format::Mp4 => super::phone::mp4(&mut renderer, path, progress),
+            Format::Gif => super::phone::gif(&mut renderer, path, progress),
+            _ => Err("Unknown video format".into()),
+        }
+        #[cfg(not(target_os = "android"))]
+        desktop(renderer, format, path, progress)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn desktop(
+        mut renderer: Renderer,
+        format: Format,
+        path: &Path,
+        mut progress: impl FnMut(f32) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let p = &renderer.state.project;
+        let count = p.duration_frames.max(1);
+        let rate = p.frame_rate;
+        let size = format!("{}x{}", p.width, p.height);
+        let _audio_input;
+        let mut cmd = {
             let mut command = Command::new("ffmpeg");
             command.args([
                 "-nostdin",
@@ -202,13 +233,11 @@ pub mod native {
                     "gif",
                 ]);
             }
-            Some(
-                command
-                    .arg(path)
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| format!("FFmpeg is required for video and GIF export. {e}"))?,
-            )
+            command
+                .arg(path)
+                .stdin(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("FFmpeg is required for video and GIF export. {e}"))?
         };
         let result = (|| {
             let mut image =
@@ -216,22 +245,17 @@ pub mod native {
             for frame in 0..count {
                 renderer.state.seek(frame as f32 / renderer.state.fps());
                 renderer.render_into(&mut image)?;
-                if let Some(cmd) = child.as_mut() {
-                    cmd.stdin
-                        .as_mut()
-                        .ok_or("No FFmpeg stream")?
-                        .write_all(image.as_raw())
-                        .map_err(|e| format!("FFmpeg stopped. Choose a new filename. {e}"))?;
-                } else {
-                    image
-                        .save(path.join(format!("{frame:06}.png")))
-                        .map_err(|e| e.to_string())?;
-                }
+
+                cmd.stdin
+                    .as_mut()
+                    .ok_or("No FFmpeg stream")?
+                    .write_all(image.as_raw())
+                    .map_err(|e| format!("FFmpeg stopped. Choose a new filename. {e}"))?;
                 progress((frame + 1) as f32 / count as f32)?;
             }
             Ok::<(), String>(())
         })();
-        if let Some(mut cmd) = child {
+        {
             drop(cmd.stdin.take());
             if result.is_err() {
                 let _ = cmd.kill();

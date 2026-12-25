@@ -4,12 +4,23 @@ use super::{Input, Request};
 use eframe::egui;
 use std::{
     io::Write,
-    process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     time::Duration,
 };
 
+#[cfg(any(test, target_os = "android"))]
+#[path = "gif.rs"]
+mod animation;
+#[cfg(target_os = "android")]
+enum Pipe {
+    Video(crate::android::movie::Movie),
+    Gif(Box<animation::Reader>),
+}
+#[cfg(not(target_os = "android"))]
+use std::process::{Child, Command, Stdio};
+#[cfg(not(target_os = "android"))]
 struct Pipe(Child);
+#[cfg(not(target_os = "android"))]
 impl Drop for Pipe {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -34,12 +45,33 @@ struct Stream {
     file: File,
     pipe: Option<Pipe>,
     size: [usize; 2],
+    #[cfg(not(target_os = "android"))]
     next: u64,
     fps: f64,
     picture_last: u64,
 }
 
 impl Stream {
+    #[cfg(target_os = "android")]
+    fn read(&mut self, frame: u64) -> Result<egui::ColorImage, String> {
+        if self.pipe.is_none() {
+            let path = self.file.path();
+            self.pipe = Some(if path.extension().is_some_and(|ext| ext == "gif") {
+                Pipe::Gif(Box::new(animation::Reader::open(path, self.size)?))
+            } else {
+                Pipe::Video(crate::android::movie::Movie::reader(path, self.size)?)
+            });
+        }
+        let at = (frame.min(self.picture_last) as f64 * 1_000_000. / self.fps).round() as i64;
+        let video = match self.pipe.as_mut().unwrap() {
+            Pipe::Gif(reader) => return reader.read(at),
+            Pipe::Video(video) => video,
+        };
+        let mut image = egui::ColorImage::filled(self.size, egui::Color32::TRANSPARENT);
+        video.transfer(at, bytemuck::cast_slice_mut(image.pixels_mut()))?;
+        Ok(image)
+    }
+
     fn new(src: &Input) -> Result<Self, String> {
         let bytes = crate::media::bytes(&src.uri)?;
         let info = crate::media::mp4::probe(&bytes)?;
@@ -55,6 +87,7 @@ impl Stream {
             file: File::Source(file),
             pipe: None,
             size: src.size.map(|v| v as usize),
+            #[cfg(not(target_os = "android"))]
             next: 0,
             fps: src.fps,
             picture_last: ((info.picture_ms as f64 * src.fps / 1000.).ceil() as u64)
@@ -62,6 +95,7 @@ impl Stream {
         })
     }
 
+    #[cfg(not(target_os = "android"))]
     fn start(&mut self, frame: u64) -> Result<(), String> {
         self.pipe = None;
         // A short preroll preserves the previous source frame on fractional seeks.
@@ -120,6 +154,7 @@ impl Stream {
         Ok(())
     }
 
+    #[cfg(not(target_os = "android"))]
     fn read(&mut self, frame: u64) -> Result<egui::ColorImage, String> {
         let frame = frame.min(self.picture_last);
         if self.pipe.is_none() || frame < self.next || frame - self.next > 24 {
@@ -233,6 +268,7 @@ impl Decoder {
                     file: File::Render(path),
                     pipe: None,
                     size,
+                    #[cfg(not(target_os = "android"))]
                     next: 0,
                     fps,
                     picture_last: ((duration * fps).ceil() as u64).saturating_sub(1),
@@ -277,8 +313,15 @@ impl Decoder {
                     Ok(result) => {
                         worker.pending = false;
                         let (n, img) = result?;
+                        // Present progress toward a moving scrub target. At rest,
+                        // keep requesting until the exact frame arrives.
+                        let closer = !playing
+                            && self
+                                .current
+                                .is_some_and(|old| n.abs_diff(frame) < old.abs_diff(frame));
                         if playing
                             && (n as f64 - frame as f64).abs() <= fps * 0.25 * f64::from(speed)
+                            || closer
                             || n == frame
                             || self.current.is_none()
                         {

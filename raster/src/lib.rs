@@ -1,5 +1,6 @@
 //! CPU composition for the editor's existing epaint meshes. Workers own disjoint
 //! strips of one output frame and visit triangles in their original paint order.
+pub mod video;
 use epaint::{
     emath::{Pos2, Rect, Vec2},
     ClippedPrimitive, ColorImage, Primitive, TextureId, Vertex,
