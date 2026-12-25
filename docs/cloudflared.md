@@ -48,7 +48,7 @@ and notices. To inspect the generated artifacts, run
 
 ```sh
 unzip -Z1 target/dist/ExoAlight-arm64-release.apk | grep cloudflared
-dpkg-deb -c target/dist/exoalight_0.3.0-1_amd64.deb | grep cloudflared
+dpkg-deb -c target/dist/exoalight_0.4.0-1_amd64.deb | grep cloudflared
 ```
 
 ## Offline builds

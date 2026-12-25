@@ -10,6 +10,11 @@ Home has a guided eight-step lesson and an editable sample. Opening a preset in 
 
 The phone layout uses the bottom tabs and a central create button. Wider screens use a sidebar and the N shortcut for creation. Use **Settings → Reduce Home motion** to stop the animated artwork.
 
+ExoAlight remembers your theme, Home motion, preview quality, default layer
+duration and audio resampling choices across restarts. These preferences
+live in `settings.json` in the project library. They apply across projects
+and stay on the device when you share a project ZIP.
+
 ## Start a project from a file
 
 1. Choose **New Project → Auto from photo or video** and pick a file.
@@ -30,8 +35,14 @@ The phone layout uses the bottom tabs and a central create button. Wider screens
 ## Edit layer timing
 
 Swipe horizontally on the ruler, an empty part of a row or the space below
-the layers to scrub under the fixed playhead. A quick vertical swipe scrolls
-the layer list. Tap the timestamp to mark the displayed frame.
+the layers to scrub under the fixed playhead. The timeline follows your
+finger between frames while the preview and timestamp use the nearest
+frame. Clip names and effect badges move with the start of each clip.
+Ruler ticks run from frame zero to the end of the last clip in the current
+group. You can still scrub through any remaining project time.
+
+A quick vertical swipe scrolls the layer list. Tap the timestamp to mark
+the displayed frame.
 Right-click or long-press the ruler outside the timestamp
 for frame steps, snap distance and playhead actions. Left and Right arrow keys
 also step one frame. Snapping is optional. Hold Alt to bypass it during a drag.
@@ -40,9 +51,10 @@ Hold the eye or thumbnail for 0.4 seconds, then swipe across rows to select
 several layers. Start on a checked row to deselect layers. While multi-select
 is active, tapping an eye changes selection and keeps visibility unchanged.
 
-To reorder, hold the clip or the empty space beside it in the same row, then
-drag up or down. Release over the target row to commit the new stacking order.
-Press Escape to cancel.
+On a phone, drag the three-line grip at the right edge of a row up or down
+to change the stacking order. If the grip is hidden, hold the clip or the
+empty space beside it before dragging. This also works on desktop. Release
+over the target row to commit the new order. Press Escape to cancel.
 
 Select a layer, then drag either outer chevron to trim or extend it. Drag the
 body horizontally without holding to move the layer with its keyframes.
@@ -86,14 +98,29 @@ stays out of the library until it contains work. The first layer saves
 the project as XML with embedded assets. If saving fails when you leave,
 keep the editor open and retry after resolving the error.
 
-On desktop, **Export & Share** offers **Video** for MP4, **GIF** for silent animation
-and **Project ZIP** for editable layers, keyframes, effects, source media
-and fonts. The progress screen shows elapsed time and estimates time left.
-Cancel stops an in-progress render. For MP4 and GIF, review the encoded
-file with Play or drag the scrubber. **Save** writes a copy under
-`exocore/ExoAlight/Exports`. **Close** returns to editing without saving a
-copy. **Share** lets you copy the file path or reveal it in a file manager.
-Save first if you want a permanent path. ZIP and MCP exports still save directly.
+Importing a ZIP creates a separate project with a new ID in a folder
+based on the title. Keep its `project.xml` and asset folders together.
+
+## Export a video, GIF or project ZIP
+
+Open **Export & Share** and choose **Video** for MP4, **GIF** for silent
+animation or **Project ZIP** for editable layers, keyframes, effects,
+source media and fonts. The progress screen shows elapsed time and
+estimates time left. **Cancel** stops an in-progress render.
+
+For MP4 and GIF, review the result with **Play** or drag the scrubber.
+Choose **Save** to keep a copy or **Close** to return to editing.
+Project ZIP and MCP exports save directly.
+
+- **Android** saves MP4, GIF and ZIP files in the public `DCIM/ExoAlight`
+  folder. Android 10 and later ask for folder access on the first ZIP
+  export. Android 9 asks on the first save of any format. Select
+  `DCIM/ExoAlight` or its parent `DCIM` on primary storage, then choose
+  **Use this folder** and allow access.
+- **Desktop** saves files under `exocore/ExoAlight/Exports`.
+
+After saving an MP4 or GIF, choose **Share → Show in file manager** to
+find the export or **Share → Copy file path** to copy its location.
 
 Reopening an unchanged export reuses its completed preview, including
 after restarting the app. Layer edits, media, fonts, output dimensions,
@@ -101,9 +128,6 @@ frame rate and format affect reuse. Scrubbing and elapsed edit time do not.
 The hidden `.export-preview` directory keeps up to three recent renders
 within 512 MiB, retaining the latest alone if it exceeds this limit.
 You can clear this folder with the editor closed to reclaim space.
-
-Importing a ZIP creates a separate project with a new ID in a folder
-based on the title. Keep its `project.xml` and asset folders together.
 
 ## Live editing
 

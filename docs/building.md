@@ -18,7 +18,7 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 - Debian 13 on amd64. Run `scripts/package-deb.sh` with the Rust build dependencies,
   dpkg-dev and xz-utils. Install the result with
-  `sudo apt install ./target/dist/exoalight_0.3.0-1_amd64.deb`. The app menu entry
+  `sudo apt install ./target/dist/exoalight_0.4.0-1_amd64.deb`. The app menu entry
   is ExoAlight. The CLI is `exoalight`, including `exoalight mcp-stdio`.
 - Windows x64. Run `./scripts/package-exe.ps1` in Visual Studio Developer
   PowerShell with MSVC, Windows SDK and the Rust x86_64-pc-windows-msvc target.
@@ -26,8 +26,7 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 - Android ARM64 uses a separate package and signing identity for each variant.
   Both require Android 9 or newer and Vulkan 1.1. The system document picker
   imports files into the app. The two project libraries are independent.
-  Export a ZIP before clearing data or uninstalling either app. Mobile video
-  operations that depend on desktop FFmpeg still need Android codec support.
+  Export a ZIP before clearing data or uninstalling either app.
 
 Android and Debian packages include [cloudflared](cloudflared.md) by default.
 The first build needs a network connection for verified downloads. For local
@@ -61,7 +60,7 @@ Match the version in `app/Cargo.toml` across the workspace, update the Android
 version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
 Tag the clean main commit locally. The script allows later changes only
 to this guide and the release script itself. For example, use
-`git tag -a v0.3.0 -m "ExoAlight v0.3.0"` if the tag does not yet exist.
+`git tag -a v0.4.0 -m "ExoAlight v0.4.0"` if the tag does not yet exist.
 On a configured signing machine, `bash scripts/release.sh --build --publish`
 builds all three packages with the tunnel helper, verifies them and publishes.
 Add `--dry-run` to build and check the packages without publishing. When you
@@ -100,6 +99,13 @@ file before swapping names. After an interruption, inspect any
 | --- | --- | --- | --- |
 | ExoAlight Debug | `ExoAlight-arm64-debug.apk` | `org.exocore.exoalight` | 20344 |
 | ExoAlight | `ExoAlight-arm64-release.apk` | `org.exocore.exoalight.release` | 20343 |
+
+Android builds need no FFmpeg binary. The app reads video frames with
+`MediaMetadataRetriever` and writes MP4 with `MediaCodec` and `MediaMuxer`
+(H.264/AVC video and AAC audio when present). Supported resolutions and
+frame rates depend on the device’s codecs. The GIF encoder runs in Rust.
+See the [editing guide](editing.md#export-a-video-gif-or-project-zip) for
+save locations and Android folder access.
 
 On a configured signing machine, one command builds both APKs.
 
@@ -140,7 +146,7 @@ The master icon is `app/assets/brand/exoalight.svg`. Regenerate PNG, ICO and
 Android resources with `python3 scripts/icons.py` (PyGObject, GdkPixbuf,
 librsvg and Pillow), then run `python3 scripts/check-icons.py`.
 The generated assets are included so normal builds don't need Python.
-Use `python3 scripts/check-deb.py target/dist/exoalight_0.3.0-1_amd64.deb`
+Use `python3 scripts/check-deb.py target/dist/exoalight_0.4.0-1_amd64.deb`
 with GTK 3 and PyGObject to test desktop launch metadata and PNG lookup
 with SVG disabled. The check unpacks the package in a temporary directory.
 

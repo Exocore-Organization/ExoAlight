@@ -37,7 +37,7 @@ Prefer a guided start? Open the eight-step lesson on **Home** and try the sample
 | --- | --- |
 | Find a frame | Swipe the ruler or empty space under the layers. On desktop, step with the left and right arrow keys. |
 | Trim a clip | Drag either end. Drag the middle to move the whole clip with its keyframes. |
-| Change stacking order | Hold a row, then drag it up or down. |
+| Change stacking order | On a phone, drag the three-line grip at the right of a row. You can also hold a row and drag it up or down. |
 | Select several layers | Hold a thumbnail, then sweep across the rows. |
 | Animate several layers together | Add a Null and choose it as the parent of each layer. |
 | Separate sound from video | Select an MP4 with AAC audio and choose **⋯ → Extract Audio**. |
@@ -62,29 +62,34 @@ dependencies, Windows builds, and Android setup.
 | --- | --- | --- |
 | Android ARM64, development | `bash scripts/package-apk.sh --debug` | `ExoAlight-arm64-debug.apk` |
 | Android ARM64, signed release | `bash scripts/package-apk.sh --release` | `ExoAlight-arm64-release.apk` |
-| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.3.0-1_amd64.deb` |
+| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.4.0-1_amd64.deb` |
 | Windows x64 | `./scripts/package-exe.ps1` in Developer PowerShell | `ExoAlight.exe` |
 
 On the signing machine, `bash scripts/package-apk.sh` builds **both APKs**
 and writes `APK-SHA256SUMS`. On a fresh checkout, start with
 `bash scripts/package-apk.sh --setup --debug`.
 
-Android requires Android 9 or newer and Vulkan 1.1. Debug and Release can
-run side by side and keep separate project libraries. Android video features
-that rely on desktop FFmpeg still need mobile codec support.
+The ARM64 APKs require Android 9 or newer and Vulkan 1.1. Debug and Release
+can run side by side and keep separate project libraries and settings.
+Android uses the device’s video codecs and a built-in GIF encoder, so you
+can preview clips and export without installing FFmpeg.
 
 ## Keep a copy you can edit
 
 Choose **Project ZIP** to take a project to another device, then **Upload ZIP**
 to open a separate copy. The archive includes the layer tree, timing, effects,
-media, and imported fonts. On desktop, choose **Video** or **GIF** for playback.
-Review the render before saving it. Reopening an unchanged render reuses the
+media, and imported fonts. For playback, choose **Video** or **GIF**, review
+the render and press **Save**. Reopening an unchanged render reuses the
 completed preview while it remains in the cache.
+
+On Android, find saved MP4, GIF and ZIP files in `DCIM/ExoAlight`. When the
+folder picker opens for your first ZIP or on Android 9, grant access to
+`DCIM/ExoAlight` or `DCIM`.
 
 ## Edit with an AI client
 
-Press **MCP** on Home or in the editor to copy the connection details
-and test your connection. Point a trusted local MCP client at
+Press **MCP** on Home or in the editor. Under **This device**, copy the
+local URL and test the connection. Point a trusted local MCP client at
 `http://127.0.0.1:20343/mcp`. Android Debug uses port `20344`.
 Read the [live tool guide](http://127.0.0.1:20343/mcp/docs) while the editor
 is open, or see the [stdio setup](app/README.md#standard-inputoutput).
@@ -99,7 +104,9 @@ shows how to check a title as it comes into focus and refine the blur.
 You can keep working at your current playhead position during the review.
 
 To connect from another device, open a project and choose **Start temporary
-tunnel** in the MCP panel. Read the [connection guide](app/README.md#mcp-access)
+tunnel** under **Cloudflare**. Test the remote connection in that section.
+On Linux, you can [install cloudflared](docs/cloudflared.md) from the panel
+if the helper is missing. Read the [connection guide](app/README.md#mcp-access)
 before sharing access. On Android, allow notifications to keep MCP active
 when switching apps. The notification includes a stop action.
 
