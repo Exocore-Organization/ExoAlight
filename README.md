@@ -1,78 +1,105 @@
-# ExoAlight
+<div align="center">
+  <img src="app/assets/brand/exoalight.png" width="112" height="112" alt="ExoAlight ribbon icon">
+  <h1>ExoAlight</h1>
+  <p>A native motion editor for animating layers, cutting to a beat, and building titles frame by frame.</p>
+  <p>
+    <a href="https://github.com/Exocore-Organization/ExoAlight/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/Exocore-Organization/ExoAlight?label=Releases&amp;logo=github&amp;color=4966cf"></a>
+    <a href="Cargo.toml"><img alt="Rust 1.95 or newer" src="https://img.shields.io/badge/Rust-1.95%2B-242d49?logo=rust&amp;logoColor=white"></a>
+    <a href="docs/building.md#android-builds"><img alt="Android ARM64" src="https://img.shields.io/badge/Android-ARM64-007c69?logo=android&amp;logoColor=white"></a>
+    <a href="docs/building.md#packages"><img alt="Debian amd64" src="https://img.shields.io/badge/Debian-amd64-b52e57?logo=debian&amp;logoColor=white"></a>
+    <a href="app/README.md"><img alt="MCP over HTTP and stdio" src="https://img.shields.io/badge/MCP-HTTP%20%2B%20stdio-6754c5"></a>
+    <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-007965"></a>
+  </p>
+  <p>
+    <a href="docs/editing.md">Editing guide</a> ·
+    <a href="docs/building.md">Build from source</a> ·
+    <a href="mcp/docs/guide.md">MCP tools</a> ·
+    <a href="https://github.com/Exocore-Organization/ExoAlight/issues">Report a bug</a>
+  </p>
+</div>
 
-ExoAlight is an open-source motion editor built with Rust and egui. This
-repository contains the Rust workspace for the native editor, its WebAssembly
-frontend, shared project types, and command-line tools.
+Start with a photo, a clip, or a blank canvas. ExoAlight keeps your layers,
+source files, keyframes, and fonts together so you can come back to a shot
+and change the timing without starting over.
 
-The native editor and browser editor share the same Rust UI. The browser build
-renders to WebGL through eframe and is served locally by the app. Its small
-HTML bootstrap is embedded in the Rust server; generated JavaScript and
-WebAssembly files are built locally and are not tracked in this repository.
+## Make your first animation
 
-## Features
+1. Pick **New Project → Auto from photo or video**. Leave **Add as the first layer** on to match the canvas to your file and put it on the timeline.
+2. Add a title. In **Move & Transform**, choose **X** and tap the diamond to set your first keyframe.
+3. Scrub forward, move the title, and add another keyframe. Open the curve editor to ease it into place.
+4. Play it back. To land the title on a beat, tap the timestamp to drop a marker, then drag the clip until it snaps.
 
-- Responsive Home, Projects, Templates, and Tutorials screens.
-- Native desktop editor and browser-based WebAssembly editor.
-- Light, Dark, and System appearance modes.
-- Project creation, import, local project library, and project editing.
-- Local HTTP and MCP server for project and editor tools.
-- Inter, JetBrains Mono, and other bundled assets with their own license files.
+Prefer a guided start? Open the eight-step lesson on **Home** and try the sample project.
 
-Some capabilities remain in progress, including full effect rendering,
-video/audio decoding and playback, and encoded video export.
+## Working on the timeline
 
-## Requirements
+| What you want to do | How to do it |
+| --- | --- |
+| Find a frame | Swipe the ruler or empty space under the layers. On desktop, step with the left and right arrow keys. |
+| Trim a clip | Drag either end. Drag the middle to move the whole clip with its keyframes. |
+| Change stacking order | Hold a row, then drag it up or down. |
+| Select several layers | Hold a thumbnail, then sweep across the rows. |
+| Animate several layers together | Add a Null and choose it as the parent of each layer. |
+| Separate sound from video | Select an MP4 with AAC audio and choose **⋯ → Extract Audio**. |
 
-- Rust 1.95 or newer.
-- For the browser build: the `wasm32-unknown-unknown` Rust target and
-  `wasm-bindgen` CLI.
+The [editing guide](docs/editing.md) covers shortcuts, custom fonts, project
+recovery, and copying keyframes. Some effects save their settings without a
+live preview. The inspector marks those effects.
 
-## Run the native app
+## Run it locally
 
-From this directory:
-
-```sh
-cargo run
-```
-
-The native app also starts or reuses the local browser/MCP server.
-
-## Run the browser app
-
-Build the WebAssembly package and start the local server:
-
-```sh
-rustup target add wasm32-unknown-unknown
-./scripts/build-web.sh
-cargo run -- server
-```
-
-Open <http://127.0.0.1:20343/> in a browser. The build script generates local
-assets under `app/web/`; that directory is git-ignored. The server binds to
-loopback (`127.0.0.1`) only.
-
-## Workspace
-
-- `app/` — native and WebAssembly editor, local server, and web loader.
-- `shared/` — shared project and data types.
-- `tools/` — command-line tools.
-
-## Development checks
+With Rust 1.95 or newer, run the following from the repository root.
 
 ```sh
-cargo fmt --all -- --check
-cargo check --workspace
-cargo test --workspace
+cargo run --locked
 ```
 
-## Contributing and security
+For desktop video playback and MP4 or GIF export, install FFmpeg with libx264
+and put it on your PATH. See the [build guide](docs/building.md) for Linux
+dependencies, Windows builds, and Android setup.
 
-Please read [POLICY.md](POLICY.md) before opening issues or contributing.
-Do not post credentials, private project files, or unpatched vulnerability
-details in public issues.
+| Platform | Build command | Output in `target/dist/` |
+| --- | --- | --- |
+| Android ARM64, development | `bash scripts/package-apk.sh --debug` | `ExoAlight-arm64-debug.apk` |
+| Android ARM64, signed release | `bash scripts/package-apk.sh --release` | `ExoAlight-arm64-release.apk` |
+| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.1.0-1_amd64.deb` |
+| Windows x64 | `./scripts/package-exe.ps1` in Developer PowerShell | `ExoAlight.exe` |
 
-## License
+On the signing machine, `bash scripts/package-apk.sh` builds **both APKs**
+and writes `APK-SHA256SUMS`. On a fresh checkout, start with
+`bash scripts/package-apk.sh --setup --debug`.
 
-The Rust workspace is licensed under the [MIT License](LICENSE). Bundled fonts
-and other third-party assets remain under their respective licenses; see the
-license files alongside those assets.
+Android requires Android 9 or newer and Vulkan 1.1. Debug and Release can
+run side by side and keep separate project libraries. Android video features
+that rely on desktop FFmpeg still need mobile codec support.
+
+## Keep a copy you can edit
+
+Choose **Project ZIP** to take a project to another device, then **Upload ZIP**
+to open a separate copy. The archive includes the layer tree, timing, effects,
+media, and imported fonts. On desktop, choose **Video** or **GIF** for playback.
+Review the render before saving it. Reopening an unchanged render reuses the
+completed preview while it remains in the cache.
+
+## Edit with an AI client
+
+Open ExoAlight and point a trusted local MCP client at
+`http://127.0.0.1:20343/mcp`. Android Debug uses port `20344`.
+Read the [live tool guide](http://127.0.0.1:20343/mcp/docs) while the editor
+is open, or see the [stdio setup](app/README.md#standard-inputoutput).
+
+Try asking your client to duplicate the active project, add a title on the
+first marker, and animate it over 12 frames. You can watch the edits appear
+in the editor and keep the original project intact.
+
+## Contributing
+
+The editor lives in [app](app/), project formats and effect definitions in
+[shared](shared/), the CPU renderer in [raster](raster/), and command-line
+utilities in [tools](tools/). Please read the [project policy](POLICY.md)
+and run the [development checks](docs/building.md#development-checks)
+before opening a pull request.
+
+ExoAlight is built with Rust, egui, and wgpu. The code is available under
+the [MIT License](LICENSE). Bundled fonts and other third-party assets
+retain their own licenses. See the [font credits](app/assets/fonts/LICENSE.txt).
