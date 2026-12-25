@@ -8,6 +8,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) fn bundled_catalog() -> Result<&'static EffectCatalog, String> {
+    static CATALOG: std::sync::LazyLock<Result<EffectCatalog, String>> =
+        std::sync::LazyLock::new(|| EffectCatalog::bundled().map_err(|e| e.to_string()));
+    CATALOG.as_ref().map_err(Clone::clone)
+}
+
 pub(crate) const LAYERS_METADATA_KEY: &str = "exoalign.editor.layers";
 const MARKERS_METADATA_KEY: &str = "exoalign.editor.markers";
 pub(crate) const PLAYHEAD_METADATA_KEY: &str = "exoalign.editor.playhead_frame";
@@ -1252,9 +1258,7 @@ impl EditorState {
             },
             None => Vec::new(),
         };
-        static CATALOG: std::sync::LazyLock<Result<EffectCatalog, String>> =
-            std::sync::LazyLock::new(|| EffectCatalog::bundled().map_err(|e| e.to_string()));
-        let effect_catalog = match &*CATALOG {
+        let effect_catalog = match bundled_catalog() {
             Ok(catalog) => {
                 if !catalog.errors.is_empty() {
                     metadata_warning.get_or_insert_with(|| {

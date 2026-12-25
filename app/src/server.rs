@@ -30,12 +30,6 @@ const LAYERS_KEY: &str = "exoalign.editor.layers";
 const PLAYHEAD_KEY: &str = "exoalign.editor.playhead_frame";
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn root() -> PathBuf {
-    env::var_os("EXOALIGN_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shared/assets"))
-}
-
 fn project_path() -> PathBuf {
     env::var_os("EXOALIGHT_PROJECT_PATH")
         .map(PathBuf::from)
@@ -427,7 +421,7 @@ fn guide(port: u16) -> String {
     guide
 }
 
-fn safe_asset_path(relative: &str) -> Option<PathBuf> {
+fn safe_asset_path(relative: &str) -> Option<&Path> {
     let path = Path::new(relative);
     if path
         .components()
@@ -435,7 +429,7 @@ fn safe_asset_path(relative: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    Some(root().join(path))
+    Some(path)
 }
 
 fn list_assets(args: &Value) -> Result<Value, String> {
@@ -451,7 +445,34 @@ fn list_assets(args: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_lowercase();
-    let base = root().join(category);
+    // Packaged apps have no checkout. Only scan disk for an explicit asset override.
+    let Some(root) = env::var_os("EXOALIGN_ROOT").map(PathBuf::from) else {
+        let mut found: Vec<String> = if category == "effects" {
+            crate::state::bundled_catalog()?
+                .definitions
+                .iter()
+                .map(|def| format!("effects/{}.json", def.key))
+                .collect()
+        } else {
+            crate::theme::TYPEFACES
+                .iter()
+                .map(|(face, _)| {
+                    let stem = if *face == "Lora" {
+                        "Lora-Variable"
+                    } else {
+                        *face
+                    };
+                    format!("fonts/{stem}.ttf")
+                })
+                .collect()
+        };
+        if !query.is_empty() {
+            found.retain(|name| name.to_lowercase().contains(&query));
+        }
+        found.sort_unstable();
+        return Ok(json!({"category": category, "count": found.len(), "assets": found}));
+    };
+    let base = root.join(category);
     let mut found = Vec::new();
     let mut todo = vec![base.clone()];
     while let Some(dir) = todo.pop() {
@@ -469,7 +490,7 @@ fn list_assets(args: &Value) -> Result<Value, String> {
                 continue;
             }
             let rel = path
-                .strip_prefix(root())
+                .strip_prefix(&root)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -479,7 +500,7 @@ fn list_assets(args: &Value) -> Result<Value, String> {
             let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let is_effect_definition = category == "effects"
                 && extension == "json"
-                && !path.starts_with(root().join("effects/i18n"));
+                && !path.starts_with(root.join("effects/i18n"));
             let is_font =
                 category == "fonts" && matches!(extension, "ttf" | "otf" | "woff" | "woff2");
             if is_effect_definition || is_font {
@@ -496,12 +517,19 @@ fn inspect_effect(args: &Value) -> Result<Value, String> {
         .get("path")
         .and_then(Value::as_str)
         .ok_or("path is required")?;
-    if !relative.starts_with("effects/") || !relative.ends_with(".json") {
-        return Err("path must name an effects/*.json file".into());
-    }
+    let key = relative
+        .strip_prefix("effects/")
+        .and_then(|name| name.strip_suffix(".json"))
+        .ok_or("path must name an effects/*.json file")?;
     let path = safe_asset_path(relative).ok_or("invalid relative path")?;
-    let text =
-        fs::read_to_string(&path).map_err(|e| format!("cannot read effect definition: {e}"))?;
+    let Some(root) = env::var_os("EXOALIGN_ROOT") else {
+        return crate::state::bundled_catalog()?
+            .get(key)
+            .map(|def| def.raw.clone())
+            .ok_or_else(|| format!("unknown bundled effect: {relative}"));
+    };
+    let text = fs::read_to_string(Path::new(&root).join(path))
+        .map_err(|e| format!("cannot read effect definition: {e}"))?;
     let definition: Value =
         serde_json::from_str(&text).map_err(|e| format!("invalid effect JSON: {e}"))?;
     EffectDefinition::parse(definition.clone()).map_err(|e| e.to_string())?;
@@ -2050,6 +2078,21 @@ mod tests {
         assert!(safe_asset_path("effects/glow.json").is_some());
         assert!(safe_asset_path("effects/../../etc/passwd").is_none());
         assert!(safe_asset_path("/etc/passwd").is_none());
+    }
+
+    #[test]
+    fn mcp_lists_embedded_fonts_and_resolves_filtered_effect_paths() {
+        let fonts = list_assets(&json!({"category":"fonts","query":"LoRA"})).unwrap();
+        assert_eq!(fonts["assets"], json!(["fonts/Lora-Variable.ttf"]));
+        let list =
+            list_assets(&json!({"category":"effects","query":"BrightnessContrast"})).unwrap();
+        assert_eq!(list["assets"], json!(["effects/brightnesscontrast.json"]));
+        assert_eq!(
+            inspect_effect(&json!({"path":list["assets"][0]})).unwrap()["id"],
+            "brightnesscontrast"
+        );
+        assert!(inspect_effect(&json!({"path":"effects/../brightnesscontrast.json"})).is_err());
+        assert!(inspect_effect(&json!({"path":"effects/does-not-exist.json"})).is_err());
     }
 
     #[test]

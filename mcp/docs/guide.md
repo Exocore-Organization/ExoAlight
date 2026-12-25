@@ -97,7 +97,7 @@ For image_add supply name and data_url such as the full data_url from frame_prev
 
 ### Effects, presets and preview
 
-Use effect_list for the in-app catalog. assets_list and effect_inspect read installed files separately. Use effect_get to learn parameter IDs, types, limits and preset codes. Empty preset code means standard settings. Applying a named preset may replace keys on affected parameters. Save the returned effect id. Use layer_effect_update for incremental changes. Use empty key arrays to clear a track. Each effect keyframe uses a zero-based frame relative to the start of the layer, in increasing order. Interpolation accepts linear, hold and bezier.
+Use effect_list for the in-app catalog. assets_list lists bundled effect and font paths. effect_inspect reads a definition by its listed path. Setting EXOALIGN_ROOT points those two tools at an external asset folder. Use effect_get to learn parameter IDs, types, limits and preset codes. Empty preset code means standard settings. Applying a named preset may replace keys on affected parameters. Save the returned effect id. Use layer_effect_update for incremental changes. Use empty key arrays to clear a track. Each effect keyframe uses a zero-based frame relative to the start of the layer, in increasing order. Interpolation accepts linear, hold and bezier.
 
 ```json
 {"name":"assets_list","arguments":{"category":"fonts"}}
