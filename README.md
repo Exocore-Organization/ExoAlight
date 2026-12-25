@@ -62,7 +62,7 @@ dependencies, Windows builds, and Android setup.
 | --- | --- | --- |
 | Android ARM64, development | `bash scripts/package-apk.sh --debug` | `ExoAlight-arm64-debug.apk` |
 | Android ARM64, signed release | `bash scripts/package-apk.sh --release` | `ExoAlight-arm64-release.apk` |
-| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.1.0-1_amd64.deb` |
+| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.2.0-1_amd64.deb` |
 | Windows x64 | `./scripts/package-exe.ps1` in Developer PowerShell | `ExoAlight.exe` |
 
 On the signing machine, `bash scripts/package-apk.sh` builds **both APKs**
