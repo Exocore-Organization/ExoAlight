@@ -37,7 +37,7 @@ impl From<XmlError> for LegacyImportError {
     }
 }
 
-const LAYER_TAGS: &[&str] = &[
+pub const LAYER_TAGS: &[&str] = &[
     "shape",
     "text",
     "drawing",
@@ -88,7 +88,7 @@ pub fn import_scene_xml(xml: &str) -> Result<ImportedLegacyProject, LegacyImport
         let kind = media_kind(node.attr("type").unwrap_or(""), uri);
         project.media.push(MediaRef {
             id: media_id.clone(),
-            uri: uri.to_owned(),
+            uri: uri.into(),
             kind,
             duration_ms: node
                 .attr("duration")
@@ -165,7 +165,7 @@ pub fn import_scene_xml(xml: &str) -> Result<ImportedLegacyProject, LegacyImport
             let id = format!("media-{:016x}", hash_bytes(uri.as_bytes()));
             project.media.push(MediaRef {
                 id: id.clone(),
-                uri: uri.clone(),
+                uri: uri.clone().into(),
                 kind,
                 duration_ms: None,
                 width: None,
@@ -274,6 +274,11 @@ fn parse_effect(node: &XmlNode, index: usize) -> Effect {
             .unwrap_or_else(|| format!("effect-{index}")),
         effect_type,
         enabled: node.attr("enabled") != Some("false"),
+        strength: node
+            .attr("strength")
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(1.0),
         parameters,
         keyframes: BTreeMap::new(),
     }

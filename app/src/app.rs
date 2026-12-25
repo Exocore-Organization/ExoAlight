@@ -1,11 +1,18 @@
+mod composition;
+mod home;
+mod library;
+pub(crate) use home::LESSONS;
+pub(crate) use library::cover;
+mod leave;
+mod output;
+mod remote;
 use crate::state::{EditorState, InspectorTab, ProjectPage};
 use crate::{inspector, state, theme, timeline, viewport, widgets};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use exoalign_shared::project::Project;
-#[cfg(not(target_arch = "wasm32"))]
-use exoalign_shared::storage::{load_project, save_project};
+pub(crate) use output::element;
 use std::path::PathBuf;
-use web_time::Instant;
+use std::time::Instant;
 
 struct EditorPanelWidths {
     left_rail: f32,
@@ -22,7 +29,7 @@ const SIDEBAR_AUTO_COLLAPSE_BREAKPOINT: f32 = 1200.0;
 const SIDEBAR_EXPANDED_WIDTH: f32 = 244.0;
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 76.0;
 const CONTENT_MAX_WIDTH: f32 = 1180.0;
-const CONTENT_SIDE_PADDING: [f32; 3] = [26.0, 22.0, 14.0];
+const CONTENT_SIDE_PADDING: [f32; 3] = [26.0, 22.0, 10.0];
 const TEMPLATE_CIRCLE_ITEM_WIDTH: f32 = 82.0;
 const TEMPLATE_CIRCLE_ITEM_HEIGHT: f32 = 120.0;
 const TEMPLATE_CIRCLE_RING_LEFT: f32 = 5.0;
@@ -31,7 +38,7 @@ const MOBILE_TEMPLATE_RAIL_PADDING: f32 = 12.0;
 const MOBILE_TEMPLATE_RIGHT_PADDING: f32 = 4.0;
 const MOBILE_TEMPLATE_EDGE_SAFETY: f32 = 1.0;
 
-fn is_mobile_layout(width: f32) -> bool {
+pub(crate) fn is_mobile_layout(width: f32) -> bool {
     width <= MOBILE_LAYOUT_BREAKPOINT
 }
 
@@ -150,6 +157,21 @@ fn started_grid_layout(available_width: f32, mobile: bool) -> (usize, f32, f32) 
     (columns, gap, card_width)
 }
 
+const LIBRARY_NAV: [(ProjectPage, &str, MobileNavIcon); 4] = [
+    (ProjectPage::Home, "Home", MobileNavIcon::Home),
+    (
+        ProjectPage::Tutorials,
+        "Tutorials",
+        MobileNavIcon::Tutorials,
+    ),
+    (
+        ProjectPage::Templates,
+        "Templates",
+        MobileNavIcon::Templates,
+    ),
+    (ProjectPage::Projects, "Projects", MobileNavIcon::Projects),
+];
+
 fn draw_desktop_navigation(
     ui: &mut egui::Ui,
     page: &mut ProjectPage,
@@ -233,20 +255,7 @@ fn draw_desktop_navigation(
             .show(ui, |ui| {
                 ui.set_width(nav_rect.width());
                 ui.spacing_mut().item_spacing.y = 4.0;
-                for (target_page, label, icon) in [
-                    (ProjectPage::Home, "Home", MobileNavIcon::Home),
-                    (
-                        ProjectPage::Tutorials,
-                        "Tutorials",
-                        MobileNavIcon::Tutorials,
-                    ),
-                    (ProjectPage::Projects, "Projects", MobileNavIcon::Projects),
-                    (
-                        ProjectPage::Templates,
-                        "Templates",
-                        MobileNavIcon::Templates,
-                    ),
-                ] {
+                for (target_page, label, icon) in LIBRARY_NAV {
                     if draw_sidebar_nav_item(
                         ui,
                         page,
@@ -841,221 +850,6 @@ fn draw_mobile_nav_icon(
     }
 }
 
-fn draw_mobile_navigation(ui: &mut egui::Ui, page: &mut ProjectPage, create_dialog: &mut bool) {
-    let palette = theme::palette();
-    let rect = ui.available_rect_before_wrap();
-    ui.set_clip_rect(rect.expand(16.0));
-    let painter = ui.painter();
-    for (top, opacity) in [(16.0, 0.2), (12.0, 0.4), (8.0, 0.7), (4.0, 1.0)] {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::Pos2::new(rect.left(), rect.top() - top),
-                egui::Pos2::new(rect.right(), rect.top() - top + 4.0),
-            ),
-            0.0,
-            color_with_opacity(palette.shadow_color, opacity),
-        );
-    }
-    painter.rect_filled(rect, 0.0, palette.panel);
-    painter.line_segment(
-        [rect.left_top(), rect.right_top()],
-        egui::Stroke::new(1.0, palette.border),
-    );
-
-    let horizontal_padding = 14.0;
-    let column_width = (rect.width() - horizontal_padding * 2.0) / 5.0;
-    let create_width = 56.0;
-    let mut x = rect.left() + horizontal_padding;
-    for (target_page, label, icon) in [
-        (ProjectPage::Home, "Home", MobileNavIcon::Home),
-        (
-            ProjectPage::Tutorials,
-            "Tutorials",
-            MobileNavIcon::Tutorials,
-        ),
-        (ProjectPage::Projects, "Projects", MobileNavIcon::Projects),
-        (
-            ProjectPage::Templates,
-            "Templates",
-            MobileNavIcon::Templates,
-        ),
-    ] {
-        let button_rect = egui::Rect::from_min_size(
-            egui::Pos2::new(x, rect.top() + 10.0),
-            Vec2::new(column_width, 52.0),
-        );
-        let response = ui.interact(
-            button_rect,
-            ui.make_persistent_id(("mobile-nav", label)),
-            egui::Sense::click(),
-        );
-        let active = *page == target_page;
-        let icon_wrap = egui::Rect::from_center_size(
-            egui::Pos2::new(button_rect.center().x, button_rect.top() + 16.0),
-            Vec2::new(52.0, 32.0),
-        );
-        if active {
-            painter.rect_filled(icon_wrap, 16.0, palette.accent_soft);
-        }
-        let icon_color = if active {
-            palette.accent_dark
-        } else {
-            palette.text_muted
-        };
-        draw_mobile_nav_icon(
-            &painter,
-            icon,
-            egui::Rect::from_center_size(icon_wrap.center(), Vec2::splat(20.0)),
-            icon_color,
-        );
-        let label_pos = egui::Pos2::new(button_rect.center().x, button_rect.bottom() - 7.0);
-        let label_color = if active {
-            palette.text
-        } else {
-            palette.text_muted
-        };
-        let label_size = if active { 12.0 } else { 11.5 };
-        painter.text(
-            label_pos,
-            egui::Align2::CENTER_CENTER,
-            label,
-            if active {
-                theme::font_semibold(label_size)
-            } else {
-                theme::font_medium(label_size)
-            },
-            label_color,
-        );
-        if response.clicked() {
-            *page = target_page;
-        }
-        x += column_width;
-        if target_page == ProjectPage::Tutorials {
-            let create_rect = egui::Rect::from_min_size(
-                egui::Pos2::new(x + (column_width - create_width) * 0.5, rect.top() + 6.0),
-                Vec2::new(create_width, create_width),
-            );
-            let create_response = ui.interact(
-                create_rect,
-                ui.make_persistent_id("mobile-nav-create"),
-                egui::Sense::click(),
-            );
-            painter.rect_filled(create_rect.expand(8.0), 24.0, palette.accent_soft);
-            painter.rect_filled(create_rect, 18.0, palette.accent);
-            painter.text(
-                create_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "+",
-                egui::FontId::proportional(26.0),
-                palette.accent_text,
-            );
-            if create_response.clicked() {
-                *create_dialog = true;
-            }
-            x += column_width;
-        }
-    }
-}
-
-fn draw_mobile_brand_logo(ui: &mut egui::Ui) {
-    let palette = theme::palette();
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    let stroke = egui::Stroke::new(2.6, palette.text);
-    for radius in [10.0, 7.0, 4.0] {
-        let points = (0..=48)
-            .map(|index| {
-                let angle =
-                    -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * 1.5 * index as f32 / 48.0;
-                rect.center() + Vec2::new(angle.cos() * radius, angle.sin() * radius)
-            })
-            .collect::<Vec<_>>();
-        painter.add(egui::Shape::line(points, stroke));
-    }
-}
-
-fn draw_mobile_header_action(ui: &mut egui::Ui, upload: bool) -> egui::Response {
-    let palette = theme::palette();
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.circle_filled(
-        rect.center(),
-        19.0,
-        if upload {
-            if response.hovered() {
-                palette.upload_hover
-            } else {
-                palette.upload_bg
-            }
-        } else if response.hovered() {
-            palette.surface_hover
-        } else {
-            palette.surface
-        },
-    );
-    let icon_color = if upload {
-        palette.upload_fg
-    } else {
-        palette.text_muted
-    };
-    let stroke = egui::Stroke::new(1.8, icon_color);
-    if upload {
-        painter.line_segment(
-            [
-                egui::Pos2::new(rect.center().x, rect.top() + 9.0),
-                egui::Pos2::new(rect.center().x, rect.bottom() - 12.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                egui::Pos2::new(rect.center().x - 5.0, rect.top() + 14.0),
-                egui::Pos2::new(rect.center().x, rect.top() + 9.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                egui::Pos2::new(rect.center().x, rect.top() + 9.0),
-                egui::Pos2::new(rect.center().x + 5.0, rect.top() + 14.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                egui::Pos2::new(rect.left() + 10.0, rect.bottom() - 13.0),
-                egui::Pos2::new(rect.left() + 10.0, rect.bottom() - 9.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                egui::Pos2::new(rect.left() + 10.0, rect.bottom() - 9.0),
-                egui::Pos2::new(rect.right() - 10.0, rect.bottom() - 9.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                egui::Pos2::new(rect.right() - 10.0, rect.bottom() - 9.0),
-                egui::Pos2::new(rect.right() - 10.0, rect.bottom() - 13.0),
-            ],
-            stroke,
-        );
-    } else {
-        for y in [rect.top() + 12.0, rect.center().y, rect.bottom() - 12.0] {
-            painter.line_segment(
-                [
-                    egui::Pos2::new(rect.left() + 11.0, y),
-                    egui::Pos2::new(rect.right() - 11.0, y),
-                ],
-                stroke,
-            );
-        }
-    }
-    response
-}
-
 fn draw_mobile_search_icon(painter: &egui::Painter, rect: egui::Rect) {
     let stroke = egui::Stroke::new(1.8, theme::palette().text_dim);
     painter.circle_stroke(
@@ -1204,9 +998,10 @@ fn draw_header_search(ui: &mut egui::Ui, search_text: &mut String, width: f32) {
     }
 }
 
+const UPLOAD_LABEL: &str = "Upload ZIP";
+
 fn draw_header_upload_button(ui: &mut egui::Ui) -> egui::Response {
     let palette = theme::palette();
-    let label = "Upload XML";
     let font = theme::font_semibold(13.0);
     let button_width = header_upload_button_width(ui);
     let (rect, response) =
@@ -1232,11 +1027,11 @@ fn draw_header_upload_button(ui: &mut egui::Ui) -> egui::Response {
     painter.text(
         egui::Pos2::new(rect.left() + 37.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        UPLOAD_LABEL,
         font,
         palette.upload_fg,
     );
-    response.on_hover_text("Upload XML or JSON file")
+    response.on_hover_text("Upload an ExoAlight project ZIP")
 }
 
 fn draw_header_menu_button(ui: &mut egui::Ui) -> egui::Response {
@@ -1273,86 +1068,14 @@ fn draw_header_menu_button(ui: &mut egui::Ui) -> egui::Response {
 
 fn draw_header(
     ui: &mut egui::Ui,
+    remote: &remote::Client,
     search_text: &mut String,
     settings_open: &mut bool,
-    mobile: bool,
 ) -> Option<HeaderAction> {
     let mut action = None;
     let palette = theme::palette();
     let header_area = ui.available_rect_before_wrap();
-    if mobile {
-        ui.horizontal(|ui| {
-            ui.horizontal(|ui| {
-                draw_mobile_brand_logo(ui);
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("ExoAlight")
-                        .font(theme::font_extrabold(16.5))
-                        .extra_letter_spacing(-0.36)
-                        .color(palette.text),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if draw_mobile_header_action(ui, false)
-                    .on_hover_text("Settings")
-                    .clicked()
-                {
-                    action = Some(HeaderAction::Settings);
-                }
-                ui.add_space(8.0);
-                if draw_mobile_header_action(ui, true)
-                    .on_hover_text("Upload XML or JSON file")
-                    .clicked()
-                {
-                    action = Some(HeaderAction::OpenProject);
-                }
-            });
-        });
-        ui.add_space(12.0);
-        let search_width = ui.available_width();
-        ui.allocate_ui(Vec2::new(search_width, 42.0), |ui| {
-            let rect = ui.available_rect_before_wrap();
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 21.0, palette.input_bg);
-            painter.rect_stroke(
-                rect,
-                21.0,
-                egui::Stroke::new(1.0, palette.border),
-                egui::StrokeKind::Inside,
-            );
-            draw_mobile_search_icon(
-                &painter,
-                egui::Rect::from_center_size(
-                    egui::Pos2::new(rect.left() + 22.0, rect.center().y),
-                    Vec2::splat(16.0),
-                ),
-            );
-            let clear_width = if search_text.is_empty() { 0.0 } else { 28.0 };
-            let input_width = search_width - 40.0 - 14.0 - clear_width;
-            ui.horizontal(|ui| {
-                ui.add_space(40.0);
-                let search = egui::TextEdit::singleline(search_text)
-                    .hint_text(
-                        RichText::new("Search projects, templates, or tutorials...")
-                            .color(palette.text_dim),
-                    )
-                    .font(egui::FontId::proportional(14.0))
-                    .text_color(palette.text)
-                    .desired_width(input_width)
-                    .margin(Vec2::ZERO)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .frame(egui::Frame::NONE);
-                ui.add_sized([input_width, 42.0], search);
-                if !search_text.is_empty()
-                    && ui
-                        .add_sized([28.0, 28.0], egui::Button::new("✕").frame(false))
-                        .clicked()
-                {
-                    search_text.clear();
-                }
-            });
-        });
-    } else {
+    {
         let viewport_width = ui.ctx().input(|input| input.content_rect().width());
         let available_width = ui.available_width();
         let (_, _, _, controls_width) = content_layout_widths(available_width, viewport_width);
@@ -1360,8 +1083,18 @@ fn draw_header(
         let search_width = (controls_width - upload_width - 38.0 - 10.0)
             .min(460.0)
             .max(180.0);
-        let (search_rect, upload_rect, menu_rect) =
+        let (mut search_rect, upload_rect, menu_rect) =
             desktop_header_control_rects(header_area, viewport_width, search_width, upload_width);
+        if remote.active() {
+            let right = upload_rect.left() - 8.;
+            search_rect.max.x = search_rect.right().min(right - 204.);
+            let area = egui::Rect::from_min_max(
+                search_rect.right_top() + Vec2::X * 8.,
+                egui::pos2(right, search_rect.bottom()),
+            );
+            remote.badge(ui, area, false);
+        }
+        let search_width = search_rect.width();
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(search_rect)
@@ -1407,7 +1140,7 @@ fn header_upload_button_width(ui: &egui::Ui) -> f32 {
     let label_width = ui.ctx().fonts_mut(|fonts| {
         fonts
             .layout_no_wrap(
-                "Upload XML".to_owned(),
+                UPLOAD_LABEL.to_owned(),
                 theme::font_semibold(13.0),
                 theme::palette().upload_fg,
             )
@@ -1423,11 +1156,26 @@ fn draw_section_header(ui: &mut egui::Ui, title: &str, show_view_all: bool) -> b
     let width = ui.available_width();
     let mobile = is_home_mobile_layout(ui.ctx().input(|input| input.content_rect().width()));
     let title_font = theme::font_extrabold(if mobile { 18.0 } else { 20.0 });
+    let title_width = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), title_font.clone(), palette.text)
+        .size()
+        .x;
+    let stacked = show_view_all && title_width + 80. > width;
+    if stacked {
+        ui.label(
+            RichText::new(title)
+                .font(title_font.clone())
+                .color(palette.text),
+        );
+    }
     ui.allocate_ui_with_layout(
         Vec2::new(width, 32.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.label(RichText::new(title).font(title_font).color(palette.text));
+            if !stacked {
+                ui.label(RichText::new(title).font(title_font).color(palette.text));
+            }
             if show_view_all {
                 let font = theme::font_medium(13.5);
                 let color = palette.text_muted;
@@ -1499,7 +1247,7 @@ fn draw_template_gradient_circle(
 fn template_circle(
     ui: &mut egui::Ui,
     label: &str,
-    emoji: &str,
+    symbol: &str,
     start: Color32,
     end: Color32,
     mobile: bool,
@@ -1533,54 +1281,46 @@ fn template_circle(
         egui::Stroke::new(2.5, palette.accent),
     );
     draw_template_gradient_circle(&painter, circle_center, outer_radius - 6.0, start, end);
-    painter.text(
-        circle_center,
-        egui::Align2::CENTER_CENTER,
-        emoji,
-        theme::font_regular(if mobile { 25.0 } else { 31.0 }),
-        palette.text_on_art,
-    );
+    let icon_size = outer_radius * 0.82;
+    let ink = if start.r() as u16 + start.g() as u16 + start.b() as u16 > 630 {
+        Color32::from_rgb(177, 89, 16)
+    } else {
+        Color32::WHITE
+    };
+    let mut points = viewport::shape_local_points(Vec2::splat(icon_size), symbol);
+    for point in &mut points {
+        *point += circle_center.to_vec2();
+    }
+    crate::shapes::paint(&painter, &points, ink);
+    if symbol == "Sparkle" {
+        for (dx, dy) in [(-0.45, -0.32), (0.42, 0.31)] {
+            painter.circle_filled(
+                circle_center + Vec2::new(dx, dy) * icon_size,
+                icon_size * 0.074,
+                ink,
+            );
+        }
+    }
     let label_pos = egui::Pos2::new(rect.center().x, rect.top() + ring_diameter + 13.0);
     let label_color = palette.text;
-    if label == "Romantic Anime" {
-        painter.text(
-            label_pos,
-            egui::Align2::CENTER_TOP,
-            "Romantic",
-            theme::font_medium(12.5),
-            label_color,
-        );
-        painter.text(
-            egui::Pos2::new(label_pos.x, label_pos.y + 14.4),
-            egui::Align2::CENTER_TOP,
-            "Anime",
-            theme::font_medium(12.5),
-            label_color,
-        );
-    } else {
-        painter.text(
-            label_pos,
-            egui::Align2::CENTER_TOP,
-            label,
-            theme::font_medium(12.5),
-            label_color,
-        );
-    }
+    painter.text(
+        label_pos,
+        egui::Align2::CENTER_TOP,
+        label,
+        theme::font_medium(12.5),
+        label_color,
+    );
     response
 }
 
-fn draw_template_circles(ui: &mut egui::Ui, mobile: bool, search_text: &str) -> bool {
+fn draw_template_circles(ui: &mut egui::Ui, mobile: bool, search_text: &str) -> Option<usize> {
     let gradients = theme::palette().template_circle_gradients;
-    let templates = [
-        ("For You", "✨", gradients[0][0], gradients[0][1]),
-        ("Romantic Anime", "🌅", gradients[1][0], gradients[1][1]),
-        ("Chibi", "🧸", gradients[2][0], gradients[2][1]),
-        ("Car", "🏎️", gradients[3][0], gradients[3][1]),
-        ("Velocity", "⚡", gradients[4][0], gradients[4][1]),
-        ("Typography", "Aa", gradients[5][0], gradients[5][1]),
-    ];
+    let icons = ["Quad", "Multifoil", "Triangle", "Sparkle", "Sun", "Circle"];
+    let templates = std::array::from_fn::<_, 6, _>(|i| {
+        (TEMPLATES[i].0, icons[i], gradients[i][0], gradients[i][1])
+    });
     let query = search_text.trim().to_ascii_lowercase();
-    let mut clicked = false;
+    let mut clicked = None;
     let visible_count = templates
         .iter()
         .filter(|(label, _, _, _)| query.is_empty() || label.to_ascii_lowercase().contains(&query))
@@ -1593,10 +1333,10 @@ fn draw_template_circles(ui: &mut egui::Ui, mobile: bool, search_text: &str) -> 
     };
     let mut draw = |ui: &mut egui::Ui| {
         let mut drawn = 0;
-        for (label, emoji, start, end) in templates {
+        for (i, (label, symbol, start, end)) in templates.into_iter().enumerate() {
             if query.is_empty() || label.to_ascii_lowercase().contains(&query) {
-                if template_circle(ui, label, emoji, start, end, mobile).clicked() {
-                    clicked = true;
+                if template_circle(ui, label, symbol, start, end, mobile).clicked() {
+                    clicked = Some(i);
                 }
                 drawn += 1;
                 if drawn < visible_count {
@@ -1625,7 +1365,7 @@ fn draw_template_circles(ui: &mut egui::Ui, mobile: bool, search_text: &str) -> 
     clicked
 }
 
-fn project_fps(project: &serde_json::Value) -> u64 {
+pub(crate) fn project_fps(project: &serde_json::Value) -> u64 {
     let numerator = project["frame_rate"]["numerator"].as_u64().unwrap_or(0);
     let denominator = project["frame_rate"]["denominator"]
         .as_u64()
@@ -1721,58 +1461,6 @@ fn draw_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Str
             }
         }
     }
-}
-
-fn draw_project_thumbnail(painter: &egui::Painter, thumb: egui::Rect) {
-    let [top, bottom] = theme::palette().project_thumbnail_gradient;
-    let radius = thumb.width().min(thumb.height()).min(11.0);
-    let corners = [
-        (
-            egui::Pos2::new(thumb.left() + radius, thumb.top() + radius),
-            -std::f32::consts::PI,
-        ),
-        (
-            egui::Pos2::new(thumb.right() - radius, thumb.top() + radius),
-            -std::f32::consts::FRAC_PI_2,
-        ),
-        (
-            egui::Pos2::new(thumb.right() - radius, thumb.bottom() - radius),
-            0.0,
-        ),
-        (
-            egui::Pos2::new(thumb.left() + radius, thumb.bottom() - radius),
-            std::f32::consts::FRAC_PI_2,
-        ),
-    ];
-    let mut outline = Vec::with_capacity(36);
-    for (center, start_angle) in corners {
-        for segment in 0..=8 {
-            let angle = start_angle + std::f32::consts::FRAC_PI_2 * segment as f32 / 8.0;
-            outline.push(center + Vec2::new(angle.cos() * radius, angle.sin() * radius));
-        }
-    }
-
-    let color_at = |pos: egui::Pos2| {
-        let t = (((pos.x - thumb.left()) / thumb.width())
-            + ((pos.y - thumb.top()) / thumb.height()))
-            * 0.5;
-        Color32::from_rgb(
-            (top.r() as f32 + (bottom.r() as f32 - top.r() as f32) * t).round() as u8,
-            (top.g() as f32 + (bottom.g() as f32 - top.g() as f32) * t).round() as u8,
-            (top.b() as f32 + (bottom.b() as f32 - top.b() as f32) * t).round() as u8,
-        )
-    };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(thumb.center(), color_at(thumb.center()));
-    for point in &outline {
-        mesh.colored_vertex(*point, color_at(*point));
-    }
-    for index in 0..outline.len() {
-        let current = index as u32 + 1;
-        let next = ((index + 1) % outline.len()) as u32 + 1;
-        mesh.add_triangle(0, current, next);
-    }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 #[derive(Clone, Copy)]
@@ -1939,13 +1627,12 @@ fn create_project_card(ui: &mut egui::Ui, mobile: bool) -> egui::Response {
         Vec2::splat(38.0),
     );
     painter.circle_filled(circle_rect.center(), 19.0, palette.accent);
-    painter.text(
-        circle_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "+",
-        egui::FontId::proportional(22.0),
-        palette.accent_text,
-    );
+    for d in [Vec2::X, Vec2::Y] {
+        painter.line_segment(
+            [circle_rect.center() - d * 7., circle_rect.center() + d * 7.],
+            egui::Stroke::new(1.7, palette.accent_text),
+        );
+    }
     let label_pos = egui::Pos2::new(group_left + 50.0, rect.center().y);
     painter.text(
         label_pos,
@@ -1990,9 +1677,12 @@ fn project_card(
     ui: &mut egui::Ui,
     project: &serde_json::Value,
     mobile: bool,
+    selecting: bool,
+    selected: bool,
+    trash: bool,
 ) -> Option<ProjectCardAction> {
     let palette = theme::palette();
-    let height = if mobile { 92.0 } else { 112.0 };
+    let height = if mobile { 88.0 } else { 112.0 };
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), height),
         egui::Sense::click(),
@@ -2033,14 +1723,15 @@ fn project_card(
         egui::Pos2::new(rect.left() + padding, rect.center().y - thumb_height * 0.5),
         Vec2::new(thumb_width, thumb_height),
     );
-    draw_project_thumbnail(&painter, thumb);
-    painter.text(
-        thumb.center(),
-        egui::Align2::CENTER_CENTER,
-        project_ratio(project),
-        egui::FontId::proportional(13.0),
-        palette.text_on_art,
-    );
+    library::thumbnail(&painter, thumb, project);
+    if selected {
+        painter.rect_stroke(
+            rect,
+            14.,
+            egui::Stroke::new(2., palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let badge_rect = egui::Rect::from_center_size(
         egui::Pos2::new(thumb.center().x, thumb.bottom() - 10.0),
         Vec2::new(60.0, 16.0),
@@ -2049,7 +1740,11 @@ fn project_card(
     painter.text(
         badge_rect.center(),
         egui::Align2::CENTER_CENTER,
-        "00:00:15",
+        {
+            let secs =
+                project["duration_frames"].as_u64().unwrap_or(0) / project_fps(project).max(1);
+            format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+        },
         theme::font_mono_semibold(10.0),
         palette.text_on_art,
     );
@@ -2076,10 +1771,10 @@ fn project_card(
     );
     let meta_color = palette.text_muted;
     let meta_y = rect.top() + 55.0;
-    let meta_col2 = text_left + 82.0;
+    let meta_col2 = text_left + ((rect.right() - text_left - 4.) * 0.5).min(82.0);
     let meta_row2 = meta_y + 18.0;
     let meta_icon_size = Vec2::splat(12.0);
-    let meta_font = theme::font_mono(10.5);
+    let meta_font = theme::font_regular(if rect.width() < 265. { 9.5 } else { 11. });
 
     let ratio_icon_rect =
         egui::Rect::from_center_size(egui::Pos2::new(text_left + 6.0, meta_y), meta_icon_size);
@@ -2122,7 +1817,14 @@ fn project_card(
     painter.text(
         egui::Pos2::new(text_left + 16.0, meta_row2),
         egui::Align2::LEFT_CENTER,
-        "49.1KB",
+        {
+            let kb = project["bytes"].as_u64().unwrap_or(0).div_ceil(1024);
+            if kb >= 1024 {
+                format!("{:.1}MB", kb as f32 / 1024.)
+            } else {
+                format!("{kb}KB")
+            }
+        },
         meta_font.clone(),
         meta_color,
     );
@@ -2140,6 +1842,23 @@ fn project_card(
         egui::Pos2::new(rect.right() - 24.0, rect.top() + 24.0),
         Vec2::splat(32.0),
     );
+    if selecting || trash {
+        let color = if selected {
+            palette.accent
+        } else {
+            palette.text_muted
+        };
+        painter.circle_stroke(more_rect.center(), 10., egui::Stroke::new(1.5, color));
+        if selected {
+            painter.circle_filled(more_rect.center(), 6.5, color);
+        }
+        return response.clicked().then_some(ProjectCardAction::Toggle(id));
+    }
+    if response.secondary_clicked()
+        || (response.clicked() && ui.input(|i| i.modifiers.command || i.modifiers.shift))
+    {
+        return Some(ProjectCardAction::Toggle(id));
+    }
     let more_response = ui.interact(
         more_rect,
         ui.make_persistent_id(("project-more", &id)),
@@ -2163,6 +1882,9 @@ fn project_card(
     egui::Popup::menu(&more_response).show(|ui| {
         if ui.button("Open in Editor").clicked() {
             action = Some(ProjectCardAction::Open(id.clone()));
+        }
+        if ui.button("Select").clicked() {
+            action = Some(ProjectCardAction::Toggle(id.clone()));
         }
         if ui.button("Rename").clicked() {
             action = Some(ProjectCardAction::Rename(id.clone()));
@@ -2207,7 +1929,7 @@ fn draw_project_grid(
     let (columns, gap, card_width) = project_grid_layout(ui.available_width(), mobile);
     let item_count = project_count + usize::from(include_create);
     let create_height = if mobile { 78.0 } else { 112.0 };
-    let project_height = if mobile { 92.0 } else { 112.0 };
+    let project_height = if mobile { 88.0 } else { 112.0 };
     for row_start in (0..item_count).step_by(columns) {
         let row_end = (row_start + columns).min(item_count);
         ui.horizontal(|ui| {
@@ -2226,7 +1948,17 @@ fn draw_project_grid(
                     let project_index = item_index - usize::from(include_create);
                     if let Some(project) = projects.get(project_index) {
                         ui.allocate_ui(Vec2::new(card_width, project_height), |ui| {
-                            if let Some(project_action) = project_card(ui, project, mobile) {
+                            if let Some(project_action) = project_card(
+                                ui,
+                                project,
+                                mobile,
+                                app.library.selecting,
+                                app.library
+                                    .selected
+                                    .contains(project["id"].as_str().unwrap_or("")),
+                                app.page == ProjectPage::Projects
+                                    && app.library_section == LibrarySection::Trash,
+                            ) {
                                 action = Some(project_action);
                             }
                         });
@@ -2236,545 +1968,39 @@ fn draw_project_grid(
         });
     }
     if let Some(action) = action {
-        app.handle_project_card_action(ctx, action);
+        app.card_action(ctx, action);
     }
 }
 
-fn draw_started_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    description: &str,
-    duration: &str,
-    icon: widgets::Icon,
-    fill: Color32,
-    description_color: Color32,
-    mobile: bool,
-) -> egui::Response {
-    let palette = theme::palette();
-    let height = if mobile { 140.0 } else { 168.0 };
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), height),
-        egui::Sense::click(),
-    );
-    let painter = ui.painter_at(rect);
-    if response.hovered() {
-        painter.rect_filled(
-            rect.translate(Vec2::new(0.0, 3.0)).expand(3.0),
-            20.0,
-            palette.shadow_color,
-        );
-    }
-    painter.rect_filled(rect, 18.0, fill);
-    widgets::paint_icon(
-        &painter,
-        icon,
-        egui::Rect::from_min_size(
-            egui::Pos2::new(rect.left() + 24.0, rect.top() + 24.0),
-            Vec2::splat(30.0),
-        ),
-        palette.text_muted,
-    );
-    painter.text(
-        egui::Pos2::new(
-            rect.left() + 24.0,
-            rect.top() + if mobile { 57.0 } else { 66.0 },
-        ),
-        egui::Align2::LEFT_CENTER,
-        title,
-        theme::font_extrabold(19.0),
-        palette.text,
-    );
-    let description_font = theme::font_regular(13.5);
-    let description = ui.ctx().fonts_mut(|fonts| {
-        fonts.layout(
-            description.to_owned(),
-            description_font,
-            description_color,
-            (rect.width() - 48.0).max(0.0),
-        )
-    });
-    painter.galley(
-        egui::Pos2::new(
-            rect.left() + 24.0,
-            rect.top() + if mobile { 73.0 } else { 88.0 },
-        ),
-        description,
-        description_color,
-    );
-    let arrow_center = egui::Pos2::new(rect.right() - 24.0, rect.bottom() - 24.0);
-    painter.circle_filled(arrow_center, 18.0, palette.started_arrow_bg);
-    painter.text(
-        arrow_center,
-        egui::Align2::CENTER_CENTER,
-        "→",
-        theme::font_semibold(16.0),
-        palette.text_on_art,
-    );
-    painter.text(
-        egui::Pos2::new(arrow_center.x - 26.0, arrow_center.y),
-        egui::Align2::RIGHT_CENTER,
-        duration,
-        theme::font_semibold(13.5),
-        palette.text,
-    );
-    response
-}
-
-fn draw_home_content(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut MotionApp) {
-    let palette = theme::palette();
-    let mobile = is_home_mobile_layout(ui.ctx().input(|input| input.content_rect().width()));
-    ui.add_space(if mobile { 16.0 } else { 26.0 });
-    if draw_section_header(ui, "Explore Templates", true) {
-        app.page = ProjectPage::Templates;
-    }
-    if draw_template_circles(ui, mobile, &app.search_text) {
-        app.page = ProjectPage::Templates;
-    }
-    ui.add_space(if mobile { 22.0 } else { 28.0 });
-    if draw_section_header(ui, "Latest projects", true) {
-        app.page = ProjectPage::Projects;
-    }
-    draw_project_grid(ui, ctx, app, true, Some(5));
-    ui.add_space(if mobile { 22.0 } else { 28.0 });
-    let _ = draw_section_header(ui, "Get started", false);
-    let available_width = ui.available_width();
-    let (columns, gap, card_width) = started_grid_layout(available_width, mobile);
-    let started_cards = [
-        (
-            "Watch Our Tutorials",
-            "Learn motion curves, layers, camera focus, and transitions from ExoAlight.",
-            "15 min",
-            widgets::Icon::Layers,
-            palette.started_lavender,
-            palette.started_lavender_desc,
-        ),
-        (
-            "Create a Project",
-            "Create a project in ExoAlight with custom resolution, FPS, and aspect ratio.",
-            "2 min",
-            widgets::Icon::Star,
-            palette.started_ice,
-            palette.started_ice_desc,
-        ),
-    ];
-    let first_row_end = columns.min(started_cards.len());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for index in 0..first_row_end {
-            if index > 0 {
-                ui.add_space(gap);
-            }
-            let (title, description, duration, icon, fill, description_color) =
-                started_cards[index];
-            ui.allocate_ui(Vec2::new(card_width, 168.0), |ui| {
-                if draw_started_card(
-                    ui,
-                    title,
-                    description,
-                    duration,
-                    icon,
-                    fill,
-                    description_color,
-                    mobile,
-                )
-                .clicked()
-                {
-                    if index == 0 {
-                        app.page = ProjectPage::Tutorials;
-                    } else {
-                        app.create_dialog = true;
-                    }
-                }
-            });
-        }
-    });
-    if columns < started_cards.len() {
-        let (title, description, duration, icon, fill, description_color) = started_cards[1];
-        ui.add_space(gap);
-        ui.allocate_ui(Vec2::new(card_width, 168.0), |ui| {
-            if draw_started_card(
-                ui,
-                title,
-                description,
-                duration,
-                icon,
-                fill,
-                description_color,
-                mobile,
-            )
-            .clicked()
-            {
-                app.create_dialog = true;
-            }
-        });
-    }
-}
-
-fn draw_upload_banner(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut MotionApp) {
-    let palette = theme::palette();
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 16.0, palette.card);
-    painter.rect_stroke(
-        rect,
-        16.0,
-        egui::Stroke::new(1.0, palette.border),
-        egui::StrokeKind::Inside,
-    );
-    let icon_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.left() + 34.0, rect.center().y),
-        Vec2::splat(38.0),
-    );
-    painter.circle_filled(icon_rect.center(), 19.0, palette.surface);
-    draw_upload_icon(
-        &painter,
-        egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(18.0)),
-        palette.text,
-    );
-    painter.text(
-        egui::Pos2::new(rect.left() + 64.0, rect.center().y - 10.0),
-        egui::Align2::LEFT_CENTER,
-        "Upload XML file",
-        theme::font_semibold(15.0),
-        palette.text,
-    );
-    painter.text(
-        egui::Pos2::new(rect.left() + 64.0, rect.center().y + 11.0),
-        egui::Align2::LEFT_CENTER,
-        "Import .xml or .json projects directly into your local workspace.",
-        theme::font_regular(11.5),
-        palette.text_muted,
-    );
-    let upload_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.right() - 50.0, rect.center().y),
-        Vec2::new(82.0, 36.0),
-    );
-    let response = ui.interact(
-        upload_rect,
-        ui.make_persistent_id("library-upload-banner"),
-        egui::Sense::click(),
-    );
-    painter.rect_filled(
-        upload_rect,
-        10.0,
-        if response.hovered() {
-            palette.accent_dark
-        } else {
-            palette.accent
-        },
-    );
-    painter.text(
-        upload_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "Upload",
-        theme::font_semibold(13.0),
-        palette.accent_text,
-    );
-    if response.clicked() {
-        app.open_project(ctx);
-    }
-}
-
-fn draw_projects_content(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut MotionApp) {
-    let palette = theme::palette();
-    let mobile = is_home_mobile_layout(ui.ctx().input(|input| input.content_rect().width()));
-    ui.add_space(if mobile { 16.0 } else { 26.0 });
-    draw_upload_banner(ui, ctx, app);
-    #[cfg(not(target_arch = "wasm32"))]
-    if active_session_path().exists() && ui.button("Open Shared").clicked() {
-        app.open_shared_project(ctx);
-    }
-    ui.add_space(20.0);
-    ui.horizontal_wrapped(|ui| {
-        for (section, label) in [
-            (LibrarySection::Projects, "Projects"),
-            (LibrarySection::Templates, "Your Templates"),
-            (LibrarySection::Elements, "Elements"),
-        ] {
-            let active = app.library_section == section;
-            let button = egui::Button::new(
-                RichText::new(label)
-                    .font(if active {
-                        theme::font_semibold(13.0)
-                    } else {
-                        theme::font_medium(13.0)
-                    })
-                    .color(if active {
-                        palette.accent_text
-                    } else {
-                        palette.text_muted
-                    }),
-            )
-            .fill(if active {
-                palette.accent
-            } else {
-                palette.panel
-            })
-            .stroke(egui::Stroke::new(
-                1.0,
-                if active {
-                    palette.accent
-                } else {
-                    palette.border
-                },
-            ))
-            .corner_radius(10.0)
-            .min_size(Vec2::new(82.0, 36.0));
-            if ui.add(button).clicked() {
-                app.library_section = section;
-            }
-        }
-        ui.add_space(6.0);
-        egui::ComboBox::from_id_salt("library-project-sort")
-            .selected_text(
-                RichText::new(match app.project_sort {
-                    ProjectSort::Date => "Sort by Date",
-                    ProjectSort::Name => "Sort by Name",
-                    ProjectSort::Fps => "Sort by FPS",
-                })
-                .color(palette.text),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.project_sort, ProjectSort::Date, "Sort by Date");
-                ui.selectable_value(&mut app.project_sort, ProjectSort::Name, "Sort by Name");
-                ui.selectable_value(&mut app.project_sort, ProjectSort::Fps, "Sort by FPS");
-            });
-    });
-    ui.add_space(12.0);
-    match app.library_section {
-        LibrarySection::Projects => {
-            ui.label(
-                RichText::new(format!("Your projects · {}", app.projects.len()))
-                    .size(20.0)
-                    .strong(),
-            );
-            ui.add_space(10.0);
-            draw_project_grid(ui, ctx, app, false, None);
-        }
-        LibrarySection::Templates => {
-            ui.label(RichText::new("Your templates").size(20.0).strong());
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("No saved templates yet. Export a project as a reusable template.")
-                    .color(palette.text_muted),
-            );
-        }
-        LibrarySection::Elements => {
-            ui.label(RichText::new("Your elements").size(20.0).strong());
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("No elements yet. Create an element from the project dialog.")
-                    .color(palette.text_muted),
-            );
-        }
-    }
-}
-
-fn template_card(
-    ui: &mut egui::Ui,
-    label: &str,
-    description: &str,
-    color: Color32,
-) -> egui::Response {
-    let palette = theme::palette();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.0), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(
-        rect,
-        15.0,
-        if response.hovered() {
-            palette.card_hover
-        } else {
-            palette.card
-        },
-    );
-    painter.rect_filled(
-        egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 92.0)),
-        15.0,
-        color,
-    );
-    painter.text(
-        egui::Pos2::new(rect.left() + 16.0, rect.top() + 115.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(15.0),
-        palette.text,
-    );
-    painter.text(
-        egui::Pos2::new(rect.left() + 16.0, rect.top() + 136.0),
-        egui::Align2::LEFT_CENTER,
-        description,
-        egui::FontId::proportional(11.5),
-        palette.text_muted,
-    );
-    response
-}
-
-fn draw_templates_content(ui: &mut egui::Ui, app: &mut MotionApp) {
-    let template_art = theme::palette().template_card_art;
-    let mobile = is_home_mobile_layout(ui.ctx().input(|input| input.content_rect().width()));
-    ui.add_space(if mobile { 16.0 } else { 26.0 });
-    let _ = draw_section_header(ui, "Explore Templates", false);
-    draw_template_circles(ui, mobile, &app.search_text);
-    ui.add_space(20.0);
-    let templates = [
-        (
-            "For You",
-            "Curated presets picked for quick edits.",
-            template_art[0],
-        ),
-        (
-            "Romantic Anime",
-            "Soft glows, warm tones, and slow camera drift.",
-            template_art[1],
-        ),
-        (
-            "Chibi",
-            "Bouncy scale keyframes and playful shakes.",
-            template_art[2],
-        ),
-        (
-            "Car",
-            "High-impact beat cuts and velocity ramps.",
-            template_art[3],
-        ),
-        (
-            "Velocity",
-            "Crisp speed curves and flashes.",
-            template_art[4],
-        ),
-        (
-            "Typography",
-            "Animated kinetic text and smooth wipes.",
-            template_art[5],
-        ),
-    ];
-    let query = app.search_text.trim().to_ascii_lowercase();
-    let templates: Vec<_> = templates
-        .into_iter()
-        .filter(|(label, _, _)| query.is_empty() || label.to_ascii_lowercase().contains(&query))
-        .collect();
-    let (columns, gap, card_width) = project_grid_layout(ui.available_width(), mobile);
-    for row_start in (0..templates.len()).step_by(columns) {
-        let row_end = (row_start + columns).min(templates.len());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for index in row_start..row_end {
-                if index > row_start {
-                    ui.add_space(gap);
-                }
-                let (label, description, color) = templates[index];
-                ui.allocate_ui(Vec2::new(card_width, 150.0), |ui| {
-                    if template_card(ui, label, description, color).clicked() {
-                        app.status = format!("Opened \"{label}\" templates");
-                    }
-                });
-            }
-        });
-        if row_end < templates.len() {
-            ui.add_space(gap);
-        }
-    }
-}
-
-fn tutorial_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    description: &str,
-    color: Color32,
-) -> egui::Response {
-    let palette = theme::palette();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 136.0), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(
-        rect,
-        15.0,
-        if response.hovered() {
-            palette.card_hover
-        } else {
-            palette.card
-        },
-    );
-    painter.rect_filled(
-        egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 72.0)),
-        15.0,
-        color,
-    );
-    painter.text(
-        egui::Pos2::new(rect.left() + 16.0, rect.top() + 94.0),
-        egui::Align2::LEFT_CENTER,
-        title,
-        egui::FontId::proportional(15.0),
-        palette.text,
-    );
-    painter.text(
-        egui::Pos2::new(rect.left() + 16.0, rect.top() + 116.0),
-        egui::Align2::LEFT_CENTER,
-        description,
-        egui::FontId::proportional(11.5),
-        palette.text_muted,
-    );
-    response
-}
-
-fn draw_tutorials_content(ui: &mut egui::Ui, app: &mut MotionApp) {
-    let tutorial_art = theme::palette().tutorial_card_art;
-    let mobile = is_home_mobile_layout(ui.ctx().input(|input| input.content_rect().width()));
-    ui.add_space(if mobile { 16.0 } else { 26.0 });
-    let _ = draw_section_header(ui, "Tutorials", false);
-    let tutorials = [
-        (
-            "Getting Started - Part One",
-            "Learn the basics of layers, shapes, and timeline.",
-            tutorial_art[0],
-        ),
-        (
-            "Getting Started - Part Two",
-            "Keyframe curves, camera options, and focus blur.",
-            tutorial_art[1],
-        ),
-        (
-            "Smooth Transitions",
-            "Combine Tiles, Motion Blur, and easing graphs.",
-            tutorial_art[2],
-        ),
-    ];
-    let (columns, gap, card_width) = started_grid_layout(ui.available_width(), mobile);
-    for row_start in (0..tutorials.len()).step_by(columns) {
-        let row_end = (row_start + columns).min(tutorials.len());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for index in row_start..row_end {
-                if index > row_start {
-                    ui.add_space(gap);
-                }
-                let (title, description, color) = tutorials[index];
-                ui.allocate_ui(Vec2::new(card_width, 136.0), |ui| {
-                    if tutorial_card(ui, title, description, color).clicked() {
-                        app.status = format!("Opening {title}");
-                    }
-                });
-            }
-        });
-        if row_end < tutorials.len() {
-            ui.add_space(gap);
-        }
-    }
-}
+pub(crate) const TEMPLATES: [(&str, &str); 6] = [
+    ("Card flip", "3D"),
+    ("Ripple", "DISTORT"),
+    ("Pyramid", "3D"),
+    ("Particles", "MOTION"),
+    ("Exposure", "COLOR"),
+    ("Soft focus", "BLUR"),
+];
+pub(crate) const TUTORIALS: [(&str, &str); 3] = [
+    (
+        "Getting Started - Part One",
+        "Learn the basics of layers and the timeline.",
+    ),
+    (
+        "Getting Started - Part Two",
+        "Move a shape with position keyframes.",
+    ),
+    ("Smooth Transitions", "Fine-tune speed with easing curves."),
+];
 
 fn draw_settings_close_button(ui: &mut egui::Ui) -> egui::Response {
     let palette = theme::palette();
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
     let painter = ui.painter_at(rect);
     painter.circle_filled(rect.center(), 18.0, palette.surface);
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "✕",
-        egui::FontId::proportional(17.0),
+    widgets::paint_icon(
+        &painter,
+        widgets::Icon::Close,
+        rect.shrink(10.),
         palette.text_muted,
     );
     response
@@ -2832,31 +2058,6 @@ fn draw_settings_link_row(ui: &mut egui::Ui, label: &str) -> egui::Response {
     );
     painter.text(
         egui::Pos2::new(rect.right() - 16.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        "›",
-        egui::FontId::proportional(18.0),
-        palette.text_muted,
-    );
-    response
-}
-
-fn draw_settings_social_row(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let palette = theme::palette();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    if response.hovered() {
-        painter.rect_filled(rect, 8.0, palette.surface_hover);
-    }
-    painter.text(
-        egui::Pos2::new(rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(14.0),
-        palette.text,
-    );
-    painter.text(
-        egui::Pos2::new(rect.right(), rect.center().y),
         egui::Align2::RIGHT_CENTER,
         "›",
         egui::FontId::proportional(18.0),
@@ -2928,10 +2129,20 @@ fn draw_settings_drawer(
     }
 
     let content_rect = ctx.content_rect();
-    let drawer_width = (content_rect.width() * 0.92).min(356.0);
+    let phone = is_home_mobile_layout(content_rect.width());
+    let drawer_width = (content_rect.width() * if phone { 0.80 } else { 0.92 })
+        .clamp(230., 356.)
+        .min(content_rect.width());
     let drawer_size = Vec2::new(drawer_width, content_rect.height());
     let drawer_rect = egui::Rect::from_min_size(
-        egui::Pos2::new(content_rect.right() - drawer_width, content_rect.top()),
+        egui::Pos2::new(
+            if phone {
+                content_rect.left()
+            } else {
+                content_rect.right() - drawer_width
+            },
+            content_rect.top(),
+        ),
         drawer_size,
     );
     let palette = theme::palette();
@@ -3017,12 +2228,20 @@ fn draw_settings_drawer(
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing.y = 16.0;
                                             draw_settings_appearance(ui, &mut app.theme_mode);
+                                            ui.checkbox(
+                                                &mut app.feed.reduced,
+                                                "Reduce Home motion",
+                                            );
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new("Low Quality Preview")
-                                                        .size(14.0)
-                                                        .strong()
-                                                        .color(palette.text),
+                                                    RichText::new(if drawer_width < 260. {
+                                                        "Low quality"
+                                                    } else {
+                                                        "Low Quality Preview"
+                                                    })
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(palette.text),
                                                 );
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
@@ -3038,10 +2257,14 @@ fn draw_settings_drawer(
                                             });
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new("Default Layer Duration")
-                                                        .size(14.0)
-                                                        .strong()
-                                                        .color(palette.text),
+                                                    RichText::new(if drawer_width < 300. {
+                                                        "Layer duration"
+                                                    } else {
+                                                        "Default Layer Duration"
+                                                    })
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(palette.text),
                                                 );
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
@@ -3066,12 +2289,12 @@ fn draw_settings_drawer(
                                                             .inactive
                                                             .corner_radius =
                                                             egui::CornerRadius::same(12);
-                                                        let duration_width =
-                                                            if content_rect.width() <= 400.0 {
-                                                                88.0
-                                                            } else {
-                                                                96.0
-                                                            };
+                                                        let duration_width = if drawer_width < 300.0
+                                                        {
+                                                            55.0
+                                                        } else {
+                                                            96.0
+                                                        };
                                                         egui::ComboBox::from_id_salt(
                                                             "default-layer-duration",
                                                         )
@@ -3137,211 +2360,23 @@ fn draw_settings_drawer(
                                                 });
                                         });
 
-                                    for (label, toast) in [
-                                        ("About", "ExoAlight Studio v1.1 (Responsive)"),
-                                        (
-                                            "Privacy Settings",
-                                            "All projects stay locally on your device",
-                                        ),
-                                        ("Open Source Libraries", "Open Source Licenses"),
-                                        ("Get Support", "Support center ready"),
+                                    for label in [
+                                        "About",
+                                        "Privacy Settings",
+                                        "Open Source Libraries",
+                                        "Get Support",
                                     ] {
                                         if draw_settings_link_row(ui, label).clicked() {
-                                            app.status = toast.to_owned();
+                                            app.settings_open = false;
+                                            app.feed.info = Some(label);
                                         }
                                     }
-
-                                    ui.label(
-                                        RichText::new("Follow us")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(palette.text_muted),
-                                    );
-                                    egui::Frame::new()
-                                        .fill(palette.surface)
-                                        .inner_margin(egui::Margin {
-                                            left: 16,
-                                            right: 16,
-                                            top: 6,
-                                            bottom: 6,
-                                        })
-                                        .corner_radius(18.0)
-                                        .show(ui, |ui| {
-                                            ui.spacing_mut().item_spacing.y = 0.0;
-                                            for (label, toast) in [
-                                                ("Twitter", "Opening Twitter"),
-                                                ("Instagram", "Opening Instagram"),
-                                                ("YouTube", "Opening YouTube"),
-                                                ("TikTok", "Opening TikTok"),
-                                            ] {
-                                                if draw_settings_social_row(ui, label).clicked() {
-                                                    app.status = toast.to_owned();
-                                                }
-                                            }
-                                        });
                                 });
                             });
                     });
             });
         });
     Some(drawer_response.response.rect)
-}
-
-fn draw_create_dialog(ctx: &egui::Context, app: &mut MotionApp) {
-    if !app.create_dialog {
-        return;
-    }
-    let palette = theme::palette();
-    let content_rect = ctx.content_rect();
-    let backdrop_response = egui::Area::new(egui::Id::unique("create-dialog-backdrop"))
-        .movable(false)
-        .interactable(true)
-        .sense(egui::Sense::click())
-        .constrain(false)
-        .order(egui::Order::Foreground)
-        .fixed_pos(content_rect.min)
-        .default_size(content_rect.size())
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(content_rect.size(), egui::Sense::hover());
-            ui.painter_at(rect).rect_filled(rect, 0.0, palette.scrim);
-        });
-    if backdrop_response.response.clicked() {
-        app.create_dialog = false;
-        return;
-    }
-    let mobile = is_home_mobile_layout(ctx.content_rect().width());
-    let mut window = egui::Window::new("New Project")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(if mobile {
-            Vec2::new(
-                (ctx.content_rect().width() - 24.0).clamp(280.0, 460.0),
-                500.0,
-            )
-        } else {
-            Vec2::new(440.0, 460.0)
-        });
-    if mobile {
-        window = window.anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -12.0));
-    } else {
-        window = window.anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO);
-    }
-    window.show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            for (mode, label) in [
-                (CreateMode::Project, "PROJECT"),
-                (CreateMode::Element, "ELEMENT"),
-            ] {
-                let active = app.create_mode == mode;
-                let button = egui::Button::new(RichText::new(label).strong().color(if active {
-                    palette.accent_text
-                } else {
-                    palette.text_muted
-                }))
-                .fill(if active {
-                    palette.accent
-                } else {
-                    palette.surface
-                })
-                .stroke(egui::Stroke::new(1.0, palette.border));
-                if ui.add(button).clicked() {
-                    app.create_mode = mode;
-                    app.project_name = if mode == CreateMode::Element {
-                        "New Element".to_owned()
-                    } else {
-                        "New Project".to_owned()
-                    };
-                }
-            }
-        });
-        ui.add_space(12.0);
-        ui.label(RichText::new("Name").strong());
-        ui.add_sized(
-            [ui.available_width(), 44.0],
-            egui::TextEdit::singleline(&mut app.project_name)
-                .text_color(palette.text)
-                .hint_text(RichText::new("Project name").color(palette.text_dim)),
-        );
-        ui.add_space(12.0);
-        ui.label(RichText::new("Aspect ratio").strong());
-        ui.horizontal_wrapped(|ui| {
-            for (ratio, label) in [
-                (AspectRatio::Wide, "16:9"),
-                (AspectRatio::Portrait, "9:16"),
-                (AspectRatio::FourFive, "4:5"),
-                (AspectRatio::Square, "1:1"),
-                (AspectRatio::FourThree, "4:3"),
-            ] {
-                let active = app.aspect_ratio == ratio;
-                if ui.selectable_label(active, label).clicked() {
-                    app.aspect_ratio = ratio;
-                    app.apply_aspect_ratio();
-                }
-            }
-        });
-        ui.add_space(12.0);
-        egui::ComboBox::from_id_salt("create-resolution")
-            .selected_text(
-                RichText::new(match app.resolution {
-                    720 => "720p (HD)",
-                    2160 => "4K (UHD)",
-                    _ => "1080p (FHD)",
-                })
-                .color(palette.text),
-            )
-            .show_ui(ui, |ui| {
-                for (resolution, label) in [
-                    (1080, "1080p (FHD)"),
-                    (720, "720p (HD)"),
-                    (2160, "4K (UHD)"),
-                ] {
-                    if ui
-                        .selectable_value(&mut app.resolution, resolution, label)
-                        .clicked()
-                    {
-                        app.apply_aspect_ratio();
-                    }
-                }
-            });
-        ui.label(
-            RichText::new(format!("{} × {}", app.width, app.height))
-                .small()
-                .color(palette.text_muted),
-        );
-        ui.add_space(10.0);
-        egui::ComboBox::from_id_salt("create-fps")
-            .selected_text(RichText::new(format!("{} fps", app.fps)).color(palette.text))
-            .show_ui(ui, |ui| {
-                for fps in [24, 30, 60] {
-                    ui.selectable_value(&mut app.fps, fps, format!("{fps} fps"));
-                }
-            });
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
-                app.create_dialog = false;
-            }
-            if ui
-                .add_sized(
-                    [150.0, 44.0],
-                    egui::Button::new(
-                        RichText::new(if app.create_mode == CreateMode::Element {
-                            "CREATE ELEMENT"
-                        } else {
-                            "CREATE PROJECT"
-                        })
-                        .color(palette.accent_text),
-                    )
-                    .fill(palette.accent),
-                )
-                .clicked()
-            {
-                app.create_dialog = false;
-                app.create_project(ctx);
-            }
-        });
-    });
 }
 
 fn draw_content(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut MotionApp) {
@@ -3362,14 +2397,20 @@ fn draw_content(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut MotionApp) {
                 ui.add_space(side_padding);
                 ui.vertical(|ui| {
                     ui.set_width(inner_width);
+                    let progress = app.feed.progress(ctx, page);
+                    ui.set_opacity(0.5 + progress * 0.5);
+                    ui.add_space((1. - progress) * 9.);
+                    if page != ProjectPage::Projects && app.library.selecting {
+                        app.library.cancel();
+                    }
                     match page {
-                        ProjectPage::Home => draw_home_content(ui, ctx, app),
-                        ProjectPage::Projects => draw_projects_content(ui, ctx, app),
-                        ProjectPage::Templates => draw_templates_content(ui, app),
-                        ProjectPage::Tutorials => draw_tutorials_content(ui, app),
+                        ProjectPage::Home => home::feed(ui, ctx, app),
+                        ProjectPage::Projects => library::projects(ui, ctx, app),
+                        ProjectPage::Templates => home::templates(ui, app),
+                        ProjectPage::Tutorials => home::tutorials(ui, app),
                         ProjectPage::Editor => {}
                     }
-                    if !app.status.is_empty() {
+                    if !app.status.is_empty() && app.page != ProjectPage::Editor {
                         ui.add_space(14.0);
                         ui.label(RichText::new(&app.status).color(theme::palette().accent));
                     }
@@ -3380,69 +2421,151 @@ fn draw_content(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut MotionApp) {
 }
 
 fn responsive_editor_widths(editor_width: f32) -> EditorPanelWidths {
-    if editor_width <= 900.0 {
-        EditorPanelWidths {
-            left_rail: 42.0,
-            right_rail: 48.0,
-            inspector_min: 244.0,
-            inspector_max: 244.0,
-            inspector_default: 244.0,
-        }
-    } else {
-        EditorPanelWidths {
-            left_rail: 48.0,
-            right_rail: 56.0,
-            inspector_min: 256.0,
-            inspector_max: 310.0,
-            inspector_default: (editor_width * 0.24).clamp(256.0, 310.0),
-        }
+    EditorPanelWidths {
+        left_rail: 48.0,
+        right_rail: 56.0,
+        inspector_min: 256.0,
+        inspector_max: 310.0,
+        inspector_default: (editor_width * 0.24).clamp(256.0, 310.0),
     }
 }
 
-fn mobile_action_button(
-    ui: &mut egui::Ui,
-    icon: widgets::Icon,
-    label: &str,
-    active: bool,
-) -> egui::Response {
-    let palette = theme::palette();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(54.0, 48.0), egui::Sense::click());
-    ui.painter().rect_filled(
-        rect,
-        7.0,
-        if active {
-            palette.accent.gamma_multiply(0.12)
-        } else if response.hovered() {
-            palette.surface_hover
+fn selection_header(ui: &mut egui::Ui, state: &mut EditorState) -> bool {
+    use state::{GroupMode::*, LayerAlignment::*};
+    use widgets::{header_button as action, Icon};
+    let p = theme::palette();
+    if state.is_multi() {
+        let w = ui.available_width();
+        let size = (w / 10.0 - 3.0).clamp(16.0, 34.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if action(ui, Icon::Close, "Exit Multi-Select", size).clicked() {
+            state.multi_select_mode = false;
+            state.ms_align_open = false;
+            state.select_layer(None);
+            return true;
+        }
+        if state.ms_align_open {
+            if action(ui, Icon::Next(false), "Back", size).clicked() {
+                state.ms_align_open = false;
+            }
+            for (alignment, tip) in [
+                (Left, "Align Left"),
+                (CenterH, "Align Center H"),
+                (Right, "Align Right"),
+                (Top, "Align Top"),
+                (CenterV, "Align Center V"),
+                (Bottom, "Align Bottom"),
+                (DistributeH, "Distribute H"),
+                (DistributeV, "Distribute V"),
+            ] {
+                if action(ui, Icon::Align(alignment), tip, size).clicked() {
+                    state.align_selected(alignment);
+                }
+            }
         } else {
-            Color32::TRANSPARENT
-        },
-    );
-    widgets::paint_icon(
-        ui.painter(),
-        icon,
-        egui::Rect::from_center_size(
-            egui::Pos2::new(rect.center().x, rect.top() + 16.0),
-            Vec2::splat(18.0),
-        ),
-        if active {
-            palette.accent
-        } else {
-            palette.text_muted
-        },
-    );
-    ui.painter().text(
-        egui::Pos2::new(rect.center().x, rect.top() + 29.0),
-        egui::Align2::CENTER_TOP,
-        label,
-        egui::FontId::proportional(8.5),
-        if active {
-            palette.accent
-        } else {
-            palette.text_muted
-        },
-    );
-    response.on_hover_text(label)
+            let n = state.selected_ids.len();
+            let label = if w < 295. {
+                n.to_string()
+            } else if w < 340.0 {
+                format!("{n} selected")
+            } else {
+                format!("{n} layer{} selected", if n == 1 { "" } else { "s" })
+            };
+            ui.label(
+                RichText::new(label)
+                    .font(theme::font_bold(13.0))
+                    .color(p.ink),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if action(ui, Icon::Next(true), "Alignment & Distribution", size).clicked() {
+                    state.ms_align_open = true;
+                }
+                if action(ui, Icon::Delete, "Delete Selected", size).clicked() {
+                    state.delete_selected_layers();
+                }
+                for (mode, tip) in [
+                    (Exclude, "Group & Exclude"),
+                    (Mask, "Group & Mask"),
+                    (Normal, "Group"),
+                ] {
+                    if action(ui, Icon::GroupBox(mode), tip, size).clicked() {
+                        state.create_group_from_selection(mode);
+                    }
+                }
+                if n > 0 {
+                    crate::rig::parent_button(ui, state, size);
+                }
+            });
+        }
+        return true;
+    }
+    if let Some(group) = state.selected().filter(|l| l.is_group) {
+        let mut name = group.name.clone();
+        if widgets::icon_button(ui, Icon::ArrowLeft, false, "Deselect").clicked() {
+            state.select_layer(None);
+            return true;
+        }
+        let rename = ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .desired_width((ui.available_width() - 200.0).clamp(46.0, 200.0))
+                .font(theme::font_semibold(13.0)),
+        );
+        state.update_selected_group_name(name, rename.gained_focus(), rename.lost_focus());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(ui, Icon::Delete, false, "Delete Group").clicked() {
+                state.delete_selected_layers();
+            }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("✎ Edit Group").color(p.accent).strong())
+                        .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.45))),
+                )
+                .clicked()
+            {
+                state.enter_selected_group();
+            }
+            if widgets::icon_button(ui, Icon::Group, false, "Ungroup").clicked() {
+                state.ungroup_selected();
+            }
+        });
+        return true;
+    }
+    if !state.group_path.is_empty() {
+        let mut depth = None;
+        let width = (ui.available_width() - 124.0).max(70.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("breadcrumbs")
+            .max_width(width)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button(format!("« {}", state.project.title))
+                        .clicked()
+                    {
+                        depth = Some(0);
+                    }
+                    for (i, id) in state.group_path.iter().enumerate() {
+                        ui.label("‹");
+                        if ui
+                            .small_button(state.layer_name(id).unwrap_or("Group"))
+                            .clicked()
+                        {
+                            depth = Some(i + 1);
+                        }
+                    }
+                });
+            });
+        if let Some(depth) = depth {
+            state.set_group_path(state.group_path[..depth].to_vec());
+            state.select_layer(None);
+        }
+        if ui.small_button("+ New Sub-Group").clicked() {
+            state.create_empty_group();
+        }
+        return true;
+    }
+    false
 }
 
 fn update_inspector_selection(
@@ -3450,35 +2573,39 @@ fn update_inspector_selection(
     previous_selection: &mut Option<String>,
     inspector_open: &mut bool,
     tab: &mut InspectorTab,
+    multi_select_active: bool,
 ) {
+    if multi_select_active {
+        previous_selection.clone_from(selected_layer);
+        *inspector_open = false;
+        return;
+    }
+
     if selected_layer == previous_selection {
         return;
     }
 
-    *previous_selection = selected_layer.clone();
+    previous_selection.clone_from(selected_layer);
     if selected_layer.is_some() {
         *inspector_open = true;
-        *tab = InspectorTab::LayerActions;
+        if !matches!(
+            *tab,
+            InspectorTab::Drawing
+                | InspectorTab::EditShape
+                | InspectorTab::Camera
+                | InspectorTab::Audio
+                | InspectorTab::Add
+                | InspectorTab::Transform
+        ) {
+            *tab = InspectorTab::LayerActions;
+        }
     } else {
         *inspector_open = false;
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-use std::{cell::RefCell, rc::Rc};
-
-#[cfg(target_arch = "wasm32")]
-enum WebEvent {
-    ProjectReady(Result<Project, String>),
-    ProjectList(Result<serde_json::Value, String>),
-    ProjectSaved {
-        snapshot: Project,
-        result: Result<(), String>,
-    },
-    RemoteProject(Result<Project, String>),
-    Message(Result<String, String>),
-}
-
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(dead_code)]
 enum LibrarySection {
@@ -3486,8 +2613,11 @@ enum LibrarySection {
     Projects,
     Templates,
     Elements,
+    Trash,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(dead_code)]
 enum ProjectSort {
@@ -3495,23 +2625,6 @@ enum ProjectSort {
     Date,
     Name,
     Fps,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum CreateMode {
-    #[default]
-    Project,
-    Element,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum AspectRatio {
-    #[default]
-    Wide,
-    Portrait,
-    Square,
-    FourFive,
-    FourThree,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3526,18 +2639,17 @@ enum ProjectCardAction {
     Rename(String),
     Duplicate(String),
     Delete(String),
+    Toggle(String),
 }
 
 pub(crate) struct MotionApp {
+    remote: remote::Client,
+    feed: home::Feed,
+    library: library::Library,
     pub(crate) page: ProjectPage,
     pub(crate) editor: Option<EditorState>,
     pub(crate) project_name: String,
-    width: u32,
-    height: u32,
-    fps: u32,
-    resolution: u32,
-    aspect_ratio: AspectRatio,
-    create_mode: CreateMode,
+    composition: composition::Composition,
     create_dialog: bool,
     search_text: String,
     sidebar_override: Option<bool>,
@@ -3552,39 +2664,26 @@ pub(crate) struct MotionApp {
     status: String,
     theme_mode: theme::ThemeMode,
     previous_frame: Instant,
+    sound: crate::audio::Playback,
+    videos: crate::media::Videos,
+    available_storage: Option<u64>,
+    output: output::Queue,
+    exit: leave::Exit,
     session_sync_enabled: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    session_file_modified: Option<std::time::SystemTime>,
-    #[cfg(not(target_arch = "wasm32"))]
-    next_session_poll: Instant,
     projects: Vec<serde_json::Value>,
     projects_loaded: bool,
-    #[cfg(target_arch = "wasm32")]
-    web_events: Rc<RefCell<Vec<WebEvent>>>,
-    #[cfg(target_arch = "wasm32")]
-    web_project_pending: bool,
-    #[cfg(target_arch = "wasm32")]
-    web_list_pending: bool,
-    #[cfg(target_arch = "wasm32")]
-    web_save_pending: bool,
-    #[cfg(target_arch = "wasm32")]
-    web_poll_pending: bool,
-    #[cfg(target_arch = "wasm32")]
-    next_web_poll: Instant,
 }
 
 impl Default for MotionApp {
     fn default() -> Self {
         Self {
+            remote: Default::default(),
+            feed: Default::default(),
+            library: Default::default(),
             page: ProjectPage::Home,
             editor: None,
             project_name: "Untitled Project".to_owned(),
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            resolution: 1080,
-            aspect_ratio: AspectRatio::Wide,
-            create_mode: CreateMode::Project,
+            composition: Default::default(),
             create_dialog: false,
             search_text: String::new(),
             sidebar_override: None,
@@ -3599,50 +2698,33 @@ impl Default for MotionApp {
             status: String::new(),
             theme_mode: theme::ThemeMode::System,
             previous_frame: Instant::now(),
+            sound: Default::default(),
+            videos: Default::default(),
+            available_storage: None,
+            output: Default::default(),
+            exit: Default::default(),
             session_sync_enabled: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            session_file_modified: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            next_session_poll: Instant::now(),
             projects: Vec::new(),
             projects_loaded: false,
-            #[cfg(target_arch = "wasm32")]
-            web_events: Rc::new(RefCell::new(Vec::new())),
-            #[cfg(target_arch = "wasm32")]
-            web_project_pending: false,
-            #[cfg(target_arch = "wasm32")]
-            web_list_pending: false,
-            #[cfg(target_arch = "wasm32")]
-            web_save_pending: false,
-            #[cfg(target_arch = "wasm32")]
-            web_poll_pending: false,
-            #[cfg(target_arch = "wasm32")]
-            next_web_poll: Instant::now(),
         }
     }
 }
 
 impl MotionApp {
-    fn apply_aspect_ratio(&mut self) {
-        let (base_width, base_height) = match self.resolution {
-            720 => (1280, 720),
-            2160 => (3840, 2160),
-            _ => (1920, 1080),
-        };
-        (self.width, self.height) = match self.aspect_ratio {
-            AspectRatio::Wide => (base_width, base_height),
-            AspectRatio::Portrait => (base_height, base_width),
-            AspectRatio::Square => (base_height, base_height),
-            AspectRatio::FourFive => ((base_height * 4 + 2) / 5, base_height),
-            AspectRatio::FourThree => ((base_height * 4 + 1) / 3, base_height),
-        };
-    }
-
     fn filtered_projects(&self) -> Vec<serde_json::Value> {
         let query = self.search_text.trim().to_ascii_lowercase();
-        let mut projects: Vec<_> = self
-            .projects
+        let trash =
+            self.page == ProjectPage::Projects && self.library_section == LibrarySection::Trash;
+        let elements =
+            self.page == ProjectPage::Projects && self.library_section == LibrarySection::Elements;
+        let source = if trash {
+            &self.library.trash
+        } else {
+            &self.projects
+        };
+        let mut projects: Vec<_> = source
             .iter()
+            .filter(|p| trash || (p["element"] == true) == elements)
             .filter(|project| {
                 query.is_empty()
                     || project["title"]
@@ -3680,30 +2762,22 @@ impl MotionApp {
         projects
     }
 
-    fn handle_project_card_action(&mut self, ctx: &egui::Context, action: ProjectCardAction) {
-        match action {
-            ProjectCardAction::Open(id) => self.open_library_project(ctx, &id),
-            ProjectCardAction::Rename(id) => {
-                self.status = format!("Rename for project {id} is not available yet");
-            }
-            ProjectCardAction::Duplicate(id) => {
-                self.status = format!("Duplicate for project {id} is not available yet");
-            }
-            ProjectCardAction::Delete(id) => {
-                self.status = format!("Delete for project {id} is not available yet");
-            }
-        }
-    }
-
     fn install_project(
         &mut self,
         ctx: &egui::Context,
-        project: Project,
+        (project, document): (Project, String),
         project_path: Option<PathBuf>,
         status: impl Into<String>,
     ) {
+        self.remote.document = document;
+        self.remote.conflict = false;
+        self.library.cancel();
+        self.create_dialog = false;
+        self.exit = leave::Exit::default();
+        self.composition.installed(&project);
         self.project_name = project.title.clone();
         let mut editor = EditorState::new(project, project_path);
+        editor.show_grid = !crate::mobile::stacked(ctx.content_rect().size());
         load_image_previews(ctx, &mut editor);
         inspector::load_fill_previews(ctx, &mut editor);
         self.editor = Some(editor);
@@ -3712,21 +2786,13 @@ impl MotionApp {
         self.status = status.into();
         self.session_sync_enabled = true;
         self.projects_loaded = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.session_file_modified = std::fs::metadata(active_session_path())
-                .and_then(|metadata| metadata.modified())
-                .ok();
-        }
     }
 
     fn refresh_projects(&mut self, _ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
         {
-            match crate::server::list_projects() {
+            match crate::server::ui_projects() {
                 Ok(result) => {
-                    self.projects = result["projects"].as_array().cloned().unwrap_or_default();
-                    self.projects_loaded = true;
+                    self.apply_library(result);
                 }
                 Err(error) => {
                     self.projects_loaded = true;
@@ -3734,25 +2800,10 @@ impl MotionApp {
                 }
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if self.web_list_pending {
-                return;
-            }
-            self.web_list_pending = true;
-            let events = Rc::clone(&self.web_events);
-            let ctx = _ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::list_projects().await;
-                events.borrow_mut().push(WebEvent::ProjectList(result));
-                ctx.request_repaint();
-            });
-        }
     }
 
     fn open_library_project(&mut self, ctx: &egui::Context, id: &str) {
-        #[cfg(not(target_arch = "wasm32"))]
-        match crate::server::open_project_from_library(id) {
+        match crate::server::snapshot(|| crate::server::open_project_from_library(id)) {
             Ok(project) => self.install_project(
                 ctx,
                 project,
@@ -3761,21 +2812,6 @@ impl MotionApp {
             ),
             Err(error) => self.status = format!("Could not open project: {error}"),
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if self.web_project_pending {
-                return;
-            }
-            self.web_project_pending = true;
-            let events = Rc::clone(&self.web_events);
-            let ctx = ctx.clone();
-            let id = id.to_owned();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::open_project(&id).await;
-                events.borrow_mut().push(WebEvent::ProjectReady(result));
-                ctx.request_repaint();
-            });
-        }
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
@@ -3783,43 +2819,8 @@ impl MotionApp {
         theme::apply_mode(ctx, self.theme_mode, system_theme);
     }
 
-    fn create_project(&mut self, ctx: &egui::Context) {
-        let args = serde_json::json!({
-            "title": self.project_name.trim(),
-            "width": self.width,
-            "height": self.height,
-            "fps": self.fps.max(1)
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        match crate::server::create_project(&args) {
-            Ok(project) => self.install_project(
-                ctx,
-                project,
-                Some(active_session_path()),
-                "Blank shared project created",
-            ),
-            Err(error) => self.status = format!("Could not create project: {error}"),
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if self.web_project_pending {
-                return;
-            }
-            self.web_project_pending = true;
-            let events = Rc::clone(&self.web_events);
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::create_project(&args).await;
-                events.borrow_mut().push(WebEvent::ProjectReady(result));
-                ctx.request_repaint();
-            });
-        }
-        self.apply_theme(ctx);
-    }
-
     fn open_shared_project(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
-        match crate::server::active_project() {
+        match crate::server::snapshot(crate::server::active_project) {
             Ok(project) => self.install_project(
                 ctx,
                 project,
@@ -3828,247 +2829,31 @@ impl MotionApp {
             ),
             Err(error) => self.status = format!("Could not open shared project: {error}"),
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if self.web_project_pending {
-                return;
-            }
-            self.web_project_pending = true;
-            let events = Rc::clone(&self.web_events);
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::active_project().await;
-                events.borrow_mut().push(WebEvent::ProjectReady(result));
-                ctx.request_repaint();
-            });
-        }
     }
 
     fn open_project(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "android")]
+        crate::android::request(ctx, crate::android::Import::Project);
+        #[cfg(not(target_os = "android"))]
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("ExoAlight project ZIP", &["zip"])
+            .pick_file()
         {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("ExoAlight project", &["exoalign", "json"])
-                .pick_file()
-            else {
-                return;
-            };
-            match load_project(&path)
-                .map_err(|error| error.to_string())
-                .and_then(crate::server::import_project)
-            {
-                Ok(project) => self.install_project(
-                    ctx,
-                    project,
-                    Some(path.clone()),
-                    format!("Opened and shared {}", path.display()),
-                ),
-                Err(error) => self.status = format!("Open failed: {error}"),
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if self.web_project_pending {
-                return;
-            }
-            self.web_project_pending = true;
-            let events = Rc::clone(&self.web_events);
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = async {
-                    let Some(file) = rfd::AsyncFileDialog::new()
-                        .add_filter("ExoAlight project", &["exoalign", "json"])
-                        .pick_file()
-                        .await
-                    else {
-                        return Err("Project selection cancelled".to_owned());
-                    };
-                    let project = serde_json::from_slice(&file.read().await)
-                        .map_err(|error| format!("Invalid project file: {error}"))?;
-                    crate::web::import_project(project).await
-                }
-                .await;
-                events.borrow_mut().push(WebEvent::ProjectReady(result));
-                ctx.request_repaint();
-            });
+            self.import_zip(ctx, path);
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn process_web_events(&mut self, ctx: &egui::Context) {
-        let events = std::mem::take(&mut *self.web_events.borrow_mut());
-        for event in events {
-            match event {
-                WebEvent::ProjectReady(result) => {
-                    self.web_project_pending = false;
-                    match result {
-                        Ok(project) => {
-                            self.install_project(ctx, project, None, "Opened shared project");
-                            self.projects_loaded = false;
-                        }
-                        Err(error) => self.status = error,
-                    }
-                }
-                WebEvent::ProjectList(result) => {
-                    self.web_list_pending = false;
-                    self.projects_loaded = true;
-                    match result {
-                        Ok(result) => {
-                            self.projects =
-                                result["projects"].as_array().cloned().unwrap_or_default();
-                        }
-                        Err(error) => self.status = format!("Could not list projects: {error}"),
-                    }
-                }
-                WebEvent::ProjectSaved { snapshot, result } => {
-                    self.web_save_pending = false;
-                    self.next_web_poll = Instant::now() + std::time::Duration::from_secs(1);
-                    match result {
-                        Ok(()) => {
-                            if let Some(editor) = &mut self.editor {
-                                if editor.project == snapshot {
-                                    editor.dirty = false;
-                                }
-                            }
-                            self.status = "Synced with the shared project".to_owned();
-                        }
-                        Err(error) => {
-                            self.status = format!("Could not sync shared project: {error}")
-                        }
-                    }
-                }
-                WebEvent::RemoteProject(result) => {
-                    self.web_poll_pending = false;
-                    self.next_web_poll = Instant::now() + std::time::Duration::from_secs(1);
-                    match result {
-                        Ok(project) => {
-                            if self
-                                .editor
-                                .as_ref()
-                                .is_some_and(|editor| !editor.dirty && editor.project != project)
-                            {
-                                self.install_project(
-                                    ctx,
-                                    project,
-                                    None,
-                                    "Loaded changes from the shared project",
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            self.status = format!("Could not refresh shared project: {error}")
-                        }
-                    }
-                }
-                WebEvent::Message(result) => match result {
-                    Ok(message) => self.status = message,
-                    Err(error) => self.status = error,
-                },
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn sync_web_session(
-        ctx: &egui::Context,
-        state: &mut EditorState,
-        events: &Rc<RefCell<Vec<WebEvent>>>,
-        save_pending: &mut bool,
-        poll_pending: &mut bool,
-        next_poll: &mut Instant,
-    ) {
-        if state.dirty && !*save_pending && Instant::now() >= *next_poll {
-            if let Err(error) = state.sync_project() {
-                state.status = Some(format!("Could not prepare shared project: {error}"));
-                *next_poll = Instant::now() + std::time::Duration::from_secs(2);
-                return;
-            }
-            let snapshot = state.project.clone();
-            *save_pending = true;
-            *next_poll = Instant::now() + std::time::Duration::from_millis(500);
-            let events = Rc::clone(events);
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::save_project(&snapshot).await;
-                events
-                    .borrow_mut()
-                    .push(WebEvent::ProjectSaved { snapshot, result });
-                ctx.request_repaint();
-            });
-        } else if !state.dirty && !*poll_pending && !*save_pending && Instant::now() >= *next_poll {
-            *poll_pending = true;
-            *next_poll = Instant::now() + std::time::Duration::from_secs(1);
-            let events = Rc::clone(events);
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::active_project().await;
-                events.borrow_mut().push(WebEvent::RemoteProject(result));
-                ctx.request_repaint();
-            });
-        }
-    }
-
-    fn save_current(&mut self, save_as: bool, _ctx: &egui::Context) {
-        let Some(editor) = self.editor.as_mut() else {
-            return;
-        };
-        if !self.project_name.trim().is_empty() {
-            editor.project.title = self.project_name.trim().to_owned();
-        }
-        if let Err(error) = editor.sync_project() {
-            self.status = format!("Could not prepare project for saving: {error}");
-            return;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
+    fn import_zip(&mut self, ctx: &egui::Context, path: PathBuf) {
+        match crate::archive::read_upload(&path)
+            .and_then(|p| crate::server::snapshot(|| crate::server::import_project(p)))
         {
-            let path = if !save_as {
-                editor.project_path.clone()
-            } else {
-                None
-            }
-            .or_else(|| {
-                rfd::FileDialog::new()
-                    .set_file_name(format!("{}.exoalign", safe_filename(&self.project_name)))
-                    .add_filter("ExoAlight project", &["exoalign"])
-                    .save_file()
-            });
-            let Some(path) = path else {
-                return;
-            };
-            match crate::server::store_project(&editor.project).and_then(|()| {
-                save_project(&path, &editor.project).map_err(|error| error.to_string())
-            }) {
-                Ok(()) => {
-                    editor.project_path = Some(path.clone());
-                    editor.dirty = false;
-                    self.status = format!("Saved {}", path.display());
-                    if path == active_session_path() {
-                        self.session_sync_enabled = true;
-                        self.session_file_modified = std::fs::metadata(&path)
-                            .and_then(|metadata| metadata.modified())
-                            .ok();
-                    }
-                }
-                Err(error) => self.status = format!("Save failed: {error}"),
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if save_as {
-                let project = editor.project.clone();
-                let file_name = format!("{}.exoalign", safe_filename(&self.project_name));
-                let events = Rc::clone(&self.web_events);
-                let ctx = _ctx.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let result = crate::web::save_project_file(file_name, project)
-                        .await
-                        .map(|()| "Project exported".to_owned());
-                    events.borrow_mut().push(WebEvent::Message(result));
-                    ctx.request_repaint();
-                });
-            } else {
-                self.save_to_session(_ctx);
-            }
+            Ok(project) => self.install_project(
+                ctx,
+                project,
+                Some(active_session_path()),
+                format!("Opened and shared {}", path.display()),
+            ),
+            Err(error) => self.status = format!("Open failed: {error}"),
         }
     }
 
@@ -4083,38 +2868,20 @@ impl MotionApp {
             self.status = format!("Could not prepare project for saving: {error}");
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        match crate::server::store_project(&editor.project) {
+        match self.remote.save(&editor.project) {
             Ok(()) => {
                 editor.dirty = false;
                 self.session_sync_enabled = true;
-                self.session_file_modified = std::fs::metadata(active_session_path())
-                    .and_then(|metadata| metadata.modified())
-                    .ok();
                 self.status = "Saved shared project".to_owned();
             }
             Err(error) => self.status = format!("Session save failed: {error}"),
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let snapshot = editor.project.clone();
-            self.session_sync_enabled = true;
-            self.web_save_pending = true;
-            let events = Rc::clone(&self.web_events);
-            let ctx = _ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::web::save_project(&snapshot).await;
-                events
-                    .borrow_mut()
-                    .push(WebEvent::ProjectSaved { snapshot, result });
-                ctx.request_repaint();
-            });
         }
     }
 
     fn home_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
         let palette = theme::palette();
         let settings_was_open = self.settings_open;
+        let before_page = self.page;
         let root_width = ctx.input(|input| input.content_rect().width());
         let mobile_layout = is_home_mobile_layout(root_width);
         let create_shortcut = ctx.input(|input| {
@@ -4124,29 +2891,21 @@ impl MotionApp {
             && !ctx.egui_wants_keyboard_input()
             && !self.settings_open
             && !self.create_dialog
+            && !self.library.has_prompt()
+            && self.feed.lesson.is_none()
+            && self.feed.info.is_none()
+            && !self.feed.profile
         {
             self.create_dialog = true;
         }
         let mut header_action = None;
         if mobile_layout {
             egui::Panel::top("library_header_mobile")
-                .default_size(116.0)
-                .size_range(116.0..=116.0)
+                .default_size(56.)
+                .size_range(56.0..=56.0)
                 .resizable(false)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(palette.panel)
-                        .inner_margin(egui::Margin {
-                            left: CONTENT_SIDE_PADDING[2] as i8,
-                            right: CONTENT_SIDE_PADDING[2] as i8,
-                            top: 12,
-                            bottom: 0,
-                        }),
-                )
-                .show(root_ui, |ui| {
-                    header_action =
-                        draw_header(ui, &mut self.search_text, &mut self.settings_open, true);
-                });
+                .frame(egui::Frame::NONE.fill(home::paper()))
+                .show(root_ui, |ui| home::header(ui, self));
         } else {
             let collapsed_target = sidebar_collapsed_for_width(root_width, self.sidebar_override);
             let mut sidebar_target = collapsed_target;
@@ -4188,8 +2947,12 @@ impl MotionApp {
                         .inner_margin(egui::Margin::ZERO),
                 )
                 .show(root_ui, |ui| {
-                    header_action =
-                        draw_header(ui, &mut self.search_text, &mut self.settings_open, false);
+                    header_action = draw_header(
+                        ui,
+                        &self.remote,
+                        &mut self.search_text,
+                        &mut self.settings_open,
+                    );
                 });
         }
 
@@ -4197,21 +2960,31 @@ impl MotionApp {
             .frame(egui::Frame::NONE)
             .show(root_ui, |ui| {
                 let area = ui.available_rect_before_wrap();
-                ui.painter_at(area).rect_filled(area, 0.0, palette.outer);
-                let available_width = ui.available_width();
-                let content_height = ui.available_height() - if mobile_layout { 68.0 } else { 0.0 };
-                ui.allocate_ui(Vec2::new(available_width, content_height), |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("library-content")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            draw_content(ui, ctx, self);
-                        });
-                });
+                ui.painter().rect_filled(area, 0, home::paper());
+                let mut content = area;
                 if mobile_layout {
-                    ui.allocate_ui(Vec2::new(available_width, 68.0), |ui| {
-                        draw_mobile_navigation(ui, &mut self.page, &mut self.create_dialog);
+                    content.max.y = (area.bottom() - 72.).max(area.top());
+                }
+                let mut body = ui.new_child(egui::UiBuilder::new().max_rect(content));
+                body.set_clip_rect(content);
+                let page = self.page;
+                egui::ScrollArea::vertical()
+                    .id_salt(("home-page", page as u8))
+                    .auto_shrink([false, false])
+                    .show(&mut body, |ui| {
+                        if self.library.busy {
+                            ui.disable();
+                        }
+                        draw_content(ui, ctx, self);
+                        ui.add_space(34.);
                     });
+                if mobile_layout {
+                    let rect = egui::Rect::from_min_max(
+                        egui::pos2(area.left(), content.bottom()),
+                        area.max,
+                    );
+                    let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    home::navigation(&mut foot, self);
                 }
             });
         if let Some(action) = header_action {
@@ -4220,8 +2993,13 @@ impl MotionApp {
                 HeaderAction::Settings => self.settings_open = true,
             }
         }
+        if before_page != self.page && self.page != ProjectPage::Projects {
+            self.library.cancel();
+        }
+        self.confirm_library(ctx);
+        home::overlays(ctx, self);
+        composition::create(ctx, self);
         let settings_just_opened = !settings_was_open && self.settings_open;
-        draw_create_dialog(ctx, self);
         let _ = draw_settings_drawer(ctx, self, settings_just_opened);
     }
 
@@ -4230,8 +3008,10 @@ impl MotionApp {
             self.page = ProjectPage::Home;
             return;
         };
+        crate::media::poll(ctx, state);
+        crate::fonts::poll(ctx, state);
         let editor_width = root_ui.available_width();
-        let mobile_layout = is_mobile_layout(editor_width);
+        let mobile_layout = crate::mobile::stacked(ctx.content_rect().size());
         let editor_rect = ctx.content_rect();
         let editor_widths = responsive_editor_widths(editor_width);
         let compact_layout = editor_widths.left_rail < 48.0;
@@ -4240,74 +3020,63 @@ impl MotionApp {
         } else {
             "inspector_panel_wide"
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        sync_native_session(
-            ctx,
-            state,
-            &mut self.session_sync_enabled,
-            &mut self.session_file_modified,
-            &mut self.next_session_poll,
-            &mut self.status,
-            &mut self.project_name,
-        );
-        #[cfg(target_arch = "wasm32")]
-        Self::sync_web_session(
-            ctx,
-            state,
-            &self.web_events,
-            &mut self.web_save_pending,
-            &mut self.web_poll_pending,
-            &mut self.next_web_poll,
-        );
-        if self.session_sync_enabled {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if !state.editing_keys()
+            || state.selected_layer != self.inspector_selection
+            || state.is_multi()
+        {
+            state.key_selection = None;
         }
         update_inspector_selection(
             &state.selected_layer,
             &mut self.inspector_selection,
             &mut state.inspector_open,
             &mut state.tab,
+            state.multi_select_mode || state.selected_ids.len() > 1,
         );
         self.inspector_open = state.inspector_open;
         if !ctx.egui_wants_keyboard_input() {
-            let (command, shift, undo, redo) = ctx.input(|input| {
-                (
-                    input.modifiers.command,
-                    input.modifiers.shift,
-                    input.key_pressed(egui::Key::Z),
-                    input.key_pressed(egui::Key::Y),
-                )
-            });
-            if command && undo {
-                if shift {
+            // A shortcut and its modifier release may arrive in the same frame.
+            // Match the key event itself, checking Shift+Z before Z.
+            ctx.input_mut(|input| {
+                let command = egui::Modifiers::COMMAND;
+                if input.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Z)
+                    || input.consume_key(command, egui::Key::Y)
+                {
                     state.redo();
-                } else {
+                } else if input.consume_key(command, egui::Key::Z) {
                     state.undo();
+                } else if state.timeline_drag_start.is_none() {
+                    for (key, step) in [(egui::Key::ArrowLeft, -1), (egui::Key::ArrowRight, 1)] {
+                        if input.consume_key(egui::Modifiers::NONE, key) {
+                            state.seek_frame(state.frame(state.playhead_sec) + step);
+                        }
+                    }
                 }
-            } else if command && redo {
-                state.redo();
-            }
+            });
         }
-        let mut save_request: Option<bool> = None;
-        let mut save_session_request = false;
+        self.composition.tick(state, dt);
         let status_message = if self.status.is_empty() {
             state.status.clone().unwrap_or_default()
         } else {
             self.status.clone()
         };
         if state.playing {
-            state.playhead_sec += dt;
-            if state.playhead_sec >= state.duration_sec {
-                state.playhead_sec = if state.looping {
+            let mut next = self.sound.advance(state, dt);
+            if next >= state.duration_sec {
+                next = if state.looping {
                     0.0
                 } else {
                     state.duration_sec
                 };
                 state.playing = state.looping;
             }
+            if next != state.playhead_sec {
+                state.seek(next);
+            }
         }
-        if state.dirty {
-            state.project.title = self.project_name.clone();
+        self.videos.update(ctx, state);
+        if state.dirty && !self.project_name.trim().is_empty() {
+            state.project.title = self.project_name.trim().to_owned();
         }
 
         if !mobile_layout {
@@ -4326,117 +3095,130 @@ impl MotionApp {
                         }),
                 )
                 .show(root_ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 7.0;
-                    if widgets::icon_button(ui, widgets::Icon::Back, false, "Back to Projects")
-                        .clicked()
-                    {
-                        self.page = ProjectPage::Projects;
-                    }
-                    ui.add_space(11.0);
-                    if widgets::icon_button(ui, widgets::Icon::Mask, false, "Open Drawing Mode")
-                        .clicked()
-                    {
-                        if state
-                            .selected()
-                            .is_some_and(|layer| layer.kind == state::LayerKind::Drawing)
+                    let short = ui.available_height() < 500.;
+                    let mut tools = |ui: &mut egui::Ui| {
+                        ui.spacing_mut().item_spacing.y = 7.0;
+                        if widgets::icon_button(ui, widgets::Icon::Back, false, "Back to Projects")
+                            .clicked()
                         {
-                            state.tab = InspectorTab::Drawing;
-                            state.inspector_open = true;
-                            state.draw_tool = state::DrawTool::Brush;
-                        } else {
-                            state.status = Some("Select or add a drawing layer first".to_owned());
+                            self.exit.to_library = true;
                         }
-                    }
-                    if widgets::icon_button(
-                        ui,
-                        widgets::Icon::Grid,
-                        state.show_grid,
-                        "Toggle Grid Overlay",
-                    )
-                    .clicked()
-                    {
-                        state.show_grid = !state.show_grid;
-                    }
-                    if widgets::icon_button(ui, widgets::Icon::Layers, false, "Layer Menu")
-                        .clicked()
-                        && state.selected_layer.is_some()
-                    {
-                        state.tab = InspectorTab::LayerActions;
-                        state.inspector_open = true;
-                        self.inspector_open = true;
-                    }
-                    if widgets::icon_button(
-                        ui,
-                        widgets::Icon::CameraFilled,
-                        state.camera_view,
-                        "Toggle Camera View",
-                    )
-                    .clicked()
-                    {
-                        state.camera_view = !state.camera_view;
-                    }
-                    let (zoom_in, zoom_out) = widgets::zoom_pill(ui, state.zoom_pct);
-                    if zoom_in {
-                        state.zoom_pct = state.zoom_pct.saturating_add(10).min(100);
-                    }
-                    if zoom_out {
-                        state.zoom_pct = state.zoom_pct.saturating_sub(10).max(50);
-                    }
-                    ui.add_space(11.0);
-                    let can_undo = !state.undo_stack.is_empty();
-                    if ui
-                        .add_enabled_ui(can_undo, |ui| {
-                            widgets::icon_button(
-                                ui,
-                                widgets::Icon::Undo,
-                                false,
-                                if can_undo { "Undo" } else { "Nothing to undo" },
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        state.undo();
-                    }
-                    let can_redo = !state.redo_stack.is_empty();
-                    if ui
-                        .add_enabled_ui(can_redo, |ui| {
-                            widgets::icon_button(
-                                ui,
-                                widgets::Icon::Redo,
-                                false,
-                                if can_redo { "Redo" } else { "Nothing to redo" },
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        state.redo();
-                    }
-                    if widgets::icon_button(ui, widgets::Icon::Keyframe, false, "Add keyframe")
-                        .clicked()
-                    {
-                        self.status = "Add Keyframe".to_owned();
-                    }
-                    ui.add_enabled_ui(false, |ui| {
-                        widgets::icon_button(ui, widgets::Icon::Curve, false, "Curve editor")
-                    });
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                        ui.add_space(11.0);
+                        if widgets::icon_button(ui, widgets::Icon::Mask, false, "Open Drawing Mode")
+                            .clicked()
+                        {
+                            inspector::open_drawing(state);
+                        }
                         if widgets::icon_button(
                             ui,
-                            if state.playing {
-                                widgets::Icon::Pause
-                            } else {
-                                widgets::Icon::PlayOutline
-                            },
-                            state.playing,
-                            "Play / Pause",
+                            widgets::Icon::Grid,
+                            state.show_grid,
+                            "Toggle Grid Overlay",
                         )
                         .clicked()
                         {
-                            state.playing = !state.playing;
+                            state.show_grid = !state.show_grid;
                         }
-                    });
+                        let menu =
+                            widgets::icon_button(ui, widgets::Icon::Layers, false, "Layer Menu");
+                        timeline::layer_menu(&menu, state);
+                        if widgets::icon_button(
+                            ui,
+                            crate::preview::camera_icon(state.camera_view),
+                            state.camera_view,
+                            "Active Camera View",
+                        )
+                        .clicked()
+                        {
+                            state.camera_view = !state.camera_view;
+                        }
+                        let (zoom_in, zoom_out) = widgets::zoom_pill(ui, state.zoom_pct);
+                        if zoom_in {
+                            state.zoom_pct = state.zoom_pct.saturating_add(10).min(300);
+                        }
+                        if zoom_out {
+                            state.zoom_pct = state.zoom_pct.saturating_sub(10).max(40);
+                        }
+                        ui.add_space(11.0);
+                        let can_undo = !state.undo_stack.is_empty();
+                        if ui
+                            .add_enabled_ui(can_undo, |ui| {
+                                widgets::icon_button(
+                                    ui,
+                                    widgets::Icon::Undo,
+                                    false,
+                                    if can_undo { "Undo" } else { "Nothing to undo" },
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            state.undo();
+                        }
+                        let can_redo = !state.redo_stack.is_empty();
+                        if ui
+                            .add_enabled_ui(can_redo, |ui| {
+                                widgets::icon_button(
+                                    ui,
+                                    widgets::Icon::Redo,
+                                    false,
+                                    if can_redo { "Redo" } else { "Nothing to redo" },
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            state.redo();
+                        }
+                        if widgets::icon_button(ui, widgets::Icon::Keyframe, false, "Add keyframe")
+                            .clicked()
+                        {
+                            inspector::keyframe(state);
+                        }
+                        if widgets::icon_button(
+                            ui,
+                            widgets::Icon::Curve,
+                            state.transform_curve_open,
+                            "Curve editor",
+                        )
+                        .clicked()
+                        {
+                            inspector::open_curve(state);
+                        }
+                        if short {
+                            ui.add_space(4.);
+                        }
+                        let layout = if short {
+                            egui::Layout::top_down(egui::Align::Center)
+                        } else {
+                            egui::Layout::bottom_up(egui::Align::Center)
+                        };
+                        ui.with_layout(layout, |ui| {
+                            if widgets::icon_button(
+                                ui,
+                                if state.playing {
+                                    widgets::Icon::Pause
+                                } else {
+                                    widgets::Icon::PlayOutline
+                                },
+                                state.playing,
+                                "Play / Pause",
+                            )
+                            .clicked()
+                            {
+                                state.playing = !state.playing;
+                            }
+                        });
+                    };
+                    if short {
+                        egui::ScrollArea::vertical()
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .show(ui, tools);
+                    } else {
+                        tools(ui);
+                    }
                     let rail_rect = ui.clip_rect();
                     ui.painter().line_segment(
                         [
@@ -4450,169 +3232,123 @@ impl MotionApp {
             egui::Panel::right("right_tab_rail")
                 .default_size(editor_widths.right_rail)
                 .size_range(editor_widths.right_rail..=editor_widths.right_rail)
-                .frame(egui::Frame::NONE.fill(theme::palette().panel))
+                .frame(egui::Frame::NONE.fill(theme::palette().panel_alt))
                 .resizable(false)
                 .show(root_ui, |ui| {
-                    ui.add_space(6.0);
-                    if widgets::icon_button(ui, widgets::Icon::Close, false, "Toggle inspector")
-                        .clicked()
-                    {
-                        state.inspector_open =
-                            state.selected_layer.is_some() && !state.inspector_open;
-                        self.inspector_open = state.inspector_open;
-                    }
-                    if state.selected_layer.is_some()
-                        && widgets::tab_button(
-                            ui,
-                            widgets::Icon::Layers,
-                            "Layer",
-                            state.tab == InspectorTab::LayerActions,
-                        )
-                        .clicked()
-                    {
-                        state.tab = InspectorTab::LayerActions;
-                        state.inspector_open = true;
-                        self.inspector_open = true;
-                    }
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
-                        widgets::paint_icon(
-                            ui.painter(),
-                            widgets::Icon::Brand,
-                            rect.shrink(8.0),
-                            theme::palette().accent,
-                        );
-                    });
-                });
-        } else {
-            egui::Panel::top("mobile_editor_actions")
-                .default_size(54.0)
-                .size_range(54.0..=54.0)
-                .resizable(false)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(theme::palette().panel)
-                        .inner_margin(egui::Margin::symmetric(4, 3)),
-                )
-                .show(root_ui, |ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("mobile-editor-actions")
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                if mobile_action_button(ui, widgets::Icon::Back, "Projects", false)
-                                    .clicked()
-                                {
-                                    self.page = ProjectPage::Projects;
-                                }
-                                if mobile_action_button(
-                                    ui,
-                                    widgets::Icon::Mask,
-                                    "Draw",
-                                    state.tab == InspectorTab::Drawing,
-                                )
-                                .clicked()
-                                {
-                                    if state.selected().is_some_and(|layer| {
-                                        layer.kind == state::LayerKind::Drawing
-                                    }) {
-                                        state.tab = InspectorTab::Drawing;
-                                        state.inspector_open = true;
-                                        state.draw_tool = state::DrawTool::Brush;
-                                    } else {
-                                        state.status =
-                                            Some("Select or add a drawing layer first".to_owned());
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                        ui.add_space(10.0);
+                        ui.spacing_mut().item_spacing.y =
+                            if ui.available_height() < 360. { 1. } else { 7. };
+                        if widgets::icon_button(ui, widgets::Icon::Close, false, "Toggle inspector")
+                            .clicked()
+                        {
+                            state.inspector_open = !state.inspector_open;
+                            self.inspector_open = state.inspector_open;
+                        }
+                        use state::LayerKind;
+                        use widgets::Icon;
+                        if state.tab == InspectorTab::Add && state.inspector_open {
+                            use state::AddSubTab;
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for (tab, icon, label) in [
+                                    (AddSubTab::Shape, Icon::EditShape, "Shape"),
+                                    (AddSubTab::Media, Icon::Media, "Media"),
+                                    (AddSubTab::Audio, Icon::Music, "Audio"),
+                                    (AddSubTab::Object, Icon::Null, "Object"),
+                                    (AddSubTab::Template, Icon::Template, "Template"),
+                                ] {
+                                    if widgets::tab_button(ui, icon, label, state.add_tab == tab)
+                                        .clicked()
+                                    {
+                                        state.add_tab = tab;
                                     }
                                 }
-                                if mobile_action_button(
-                                    ui,
-                                    widgets::Icon::Grid,
-                                    "Grid",
-                                    state.show_grid,
-                                )
-                                .clicked()
-                                {
-                                    state.show_grid = !state.show_grid;
-                                }
-                                if mobile_action_button(
-                                    ui,
-                                    widgets::Icon::Layers,
-                                    "Layers",
-                                    self.inspector_open && state.inspector_open,
-                                )
-                                .clicked()
-                                {
-                                    state.tab = if state.selected_layer.is_some() {
-                                        InspectorTab::LayerActions
-                                    } else {
-                                        InspectorTab::Add
-                                    };
-                                    state.inspector_open = true;
-                                    self.inspector_open = true;
-                                }
-                                if mobile_action_button(
-                                    ui,
-                                    widgets::Icon::CameraFilled,
-                                    "Camera",
-                                    state.camera_view,
-                                )
-                                .clicked()
-                                {
-                                    state.camera_view = !state.camera_view;
-                                }
-                                if mobile_action_button(ui, widgets::Icon::Search, "Zoom +", false)
-                                    .clicked()
-                                {
-                                    state.zoom_pct = state.zoom_pct.saturating_add(10).min(100);
-                                }
-                                if mobile_action_button(ui, widgets::Icon::Search, "Zoom −", false)
-                                    .clicked()
-                                {
-                                    state.zoom_pct = state.zoom_pct.saturating_sub(10).max(50);
-                                }
-                                let can_undo = !state.undo_stack.is_empty();
-                                if ui
-                                    .add_enabled_ui(can_undo, |ui| {
-                                        mobile_action_button(ui, widgets::Icon::Undo, "Undo", false)
-                                    })
-                                    .inner
-                                    .clicked()
-                                {
-                                    state.undo();
-                                }
-                                let can_redo = !state.redo_stack.is_empty();
-                                if ui
-                                    .add_enabled_ui(can_redo, |ui| {
-                                        mobile_action_button(ui, widgets::Icon::Redo, "Redo", false)
-                                    })
-                                    .inner
-                                    .clicked()
-                                {
-                                    state.redo();
-                                }
-                                if mobile_action_button(
-                                    ui,
-                                    widgets::Icon::Keyframe,
-                                    "Keyframe",
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    self.status = "Add Keyframe".to_owned();
-                                }
-                                if mobile_action_button(
-                                    ui,
-                                    widgets::Icon::PlayOutline,
-                                    if state.playing { "Pause" } else { "Play" },
-                                    state.playing,
-                                )
-                                .clicked()
-                                {
-                                    state.playing = !state.playing;
+                                ui.add_space(
+                                    (ui.clip_rect().bottom() - ui.cursor().top() - 220.).max(0.),
+                                );
+                                for (icon, label) in [
+                                    (Icon::Drawing, "Draw"),
+                                    (Icon::Polygon, "Vector"),
+                                    (Icon::Text, "Text"),
+                                ] {
+                                    if widgets::tab_button(ui, icon, label, false).clicked() {
+                                        inspector::insert_tool(state, icon);
+                                    }
                                 }
                             });
+                            return;
+                        }
+                        let kind = state.selected().map(|l| l.kind);
+                        let visual =
+                            !matches!(kind, None | Some(LayerKind::Null | LayerKind::Camera));
+                        let short = ui.available_height() < 475.;
+                        for (tab, icon, label, show) in [
+                            (InspectorTab::Info, Icon::More, "Info", kind.is_some()),
+                            (
+                                InspectorTab::BorderShadow,
+                                Icon::BorderShadow,
+                                "Border",
+                                visual,
+                            ),
+                            (InspectorTab::ColorFill, Icon::ColorFill, "Fill", visual),
+                            (InspectorTab::Blending, Icon::Blend, "Blend", visual),
+                            (
+                                InspectorTab::Effects,
+                                Icon::Effects,
+                                "Effects",
+                                kind.is_some(),
+                            ),
+                            (
+                                InspectorTab::Camera,
+                                Icon::Camera,
+                                "Camera",
+                                kind == Some(LayerKind::Camera),
+                            ),
+                            (
+                                InspectorTab::EditShape,
+                                Icon::EditShape,
+                                "Edit",
+                                matches!(kind, Some(LayerKind::Shape | LayerKind::Text)),
+                            ),
+                            (
+                                InspectorTab::Transform,
+                                Icon::Transform,
+                                "Move",
+                                kind.is_some(),
+                            ),
+                            (InspectorTab::LayerActions, Icon::Layers, "Layer", true),
+                        ] {
+                            if !show || state.is_multi() {
+                                continue;
+                            }
+                            let active = state.inspector_open && state.tab == tab;
+                            let response = if short {
+                                widgets::icon_button(ui, icon, active, label)
+                            } else {
+                                widgets::tab_button(ui, icon, label, active)
+                            };
+                            if response.clicked() {
+                                state.tab = tab;
+                                state.transform_curve_open = false;
+                                state.inspector_open = true;
+                                self.inspector_open = true;
+                            }
+                        }
+                        if ui.available_height() < 52. {
+                            return;
+                        }
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                            ui.add_space(10.);
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                            widgets::paint_icon(
+                                ui.painter(),
+                                widgets::Icon::Brand,
+                                rect.shrink(8.0),
+                                theme::palette().text_dim,
+                            );
                         });
+                    });
                 });
         }
 
@@ -4630,148 +3366,241 @@ impl MotionApp {
             .size_range(42.0..=42.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::palette().panel)
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
+                    .fill(if state.is_multi() {
+                        theme::palette().mint
+                    } else if mobile_layout
+                        && state.inspector_open
+                        && !matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add)
+                    {
+                        theme::palette().surface
+                    } else {
+                        theme::palette().panel
+                    })
+                    .inner_margin(egui::Margin::symmetric(
+                        if mobile_layout {
+                            5
+                        } else if state.is_multi() {
+                            8
+                        } else {
+                            14
+                        },
+                        0,
+                    )),
             )
             .show(root_ui, |ui| {
                 let palette = theme::palette();
                 ui.horizontal_centered(|ui| {
-                    let title_response = ui.add(
-                        egui::TextEdit::singleline(&mut self.project_name)
-                            .desired_width(if mobile_layout { 86.0 } else { 150.0 })
-                            .font(egui::FontId::proportional(13.5))
-                            .text_color(palette.text)
-                            .margin(Vec2::ZERO)
-                            .frame(egui::Frame::NONE),
-                    );
-                    if title_response.changed() {
-                        state.project.title = self.project_name.clone();
-                        state.dirty = true;
-                    }
-                    if title_response.has_focus() {
-                        ui.painter().line_segment(
-                            [
-                                title_response.rect.left_bottom(),
-                                title_response.rect.right_bottom(),
-                            ],
-                            egui::Stroke::new(1.0, palette.accent),
-                        );
-                    }
-                    let mut selected_name = state.selected().map_or_else(
-                        || "No layer selected".to_owned(),
-                        |layer| layer.name.clone(),
-                    );
-                    if mobile_layout && selected_name.chars().count() > 12 {
-                        selected_name =
-                            format!("{}…", selected_name.chars().take(11).collect::<String>());
-                    }
-                    ui.scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(8.0, 2.0);
-                        ui.add(
-                            egui::Button::new(
-                                RichText::new(selected_name)
-                                    .font(egui::FontId::proportional(10.5))
-                                    .strong()
-                                    .color(palette.accent),
+                    if mobile_layout {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        if crate::text_tool::editing(state) {
+                            crate::text_tool::header(ui, state);
+                            return;
+                        }
+                        state.text_ui = Default::default();
+                        if state.is_multi() {
+                            selection_header(ui, state);
+                            return;
+                        }
+                        if widgets::icon_button(ui, widgets::Icon::ArrowLeft, false, "Back")
+                            .clicked()
+                        {
+                            if state.inspector_open {
+                                crate::mobile::back(state);
+                            } else if !state.group_path.is_empty() {
+                                let mut path = state.group_path.clone();
+                                path.pop();
+                                state.set_group_path(path);
+                                state.select_layer(None);
+                            } else {
+                                self.exit.to_library = true;
+                            }
+                        }
+                        let focused = state.inspector_open;
+                        let selected = state.selected_layer.is_some();
+                        let tool = focused
+                            && !matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add);
+                        let title = if tool {
+                            inspector::panel_title(state)
+                        } else if let Some(layer) = state.selected() {
+                            layer.name.as_str()
+                        } else if let Some(id) = state.group_path.last() {
+                            state.layer_name(id).unwrap_or("Group")
+                        } else {
+                            &self.project_name
+                        };
+                        let browser = focused && state.tab == InspectorTab::Browser;
+                        if browser && state.effect_browser_category.is_some() {
+                            ui.painter().text(
+                                ui.max_rect().center(),
+                                egui::Align2::CENTER_CENTER,
+                                title,
+                                theme::font_regular(16.),
+                                palette.text,
+                            );
+                            return;
+                        }
+                        let media = state
+                            .selected()
+                            .is_some_and(|layer| layer.kind == state::LayerKind::Media);
+                        let show_delete = media || editor_width >= 300.;
+                        let vector = crate::vector::editing(state);
+                        let reserve = if vector {
+                            82.
+                        } else if tool && state.tab != InspectorTab::Transform {
+                            0.
+                        } else if focused && media && state.tab != InspectorTab::Add {
+                            112.
+                        } else if focused
+                            && selected
+                            && state.tab != InspectorTab::Add
+                            && !show_delete
+                        {
+                            40.
+                        } else {
+                            76.
+                        };
+                        let width = (ui.available_width() - reserve).max(24.);
+                        if !tool && !selected && state.group_path.is_empty() {
+                            composition::title(
+                                ui,
+                                width,
+                                &mut self.project_name,
+                                state,
+                                Some(&self.remote),
+                            );
+                        } else {
+                            let label = egui::Label::new(
+                                RichText::new(title)
+                                    .font(theme::font_medium(14.))
+                                    .color(palette.text),
                             )
-                            .fill(theme::palette().accent_soft)
-                            .stroke(egui::Stroke::new(1.0, theme::palette().accent_soft))
-                            .corner_radius(egui::CornerRadius::same(12))
-                            .min_size(Vec2::ZERO)
-                            .sense(egui::Sense::hover()),
-                        );
-                    });
+                            .truncate();
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(width, 36.),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if self.remote.active() {
+                                        let r = ui.max_rect();
+                                        let mut line = r;
+                                        line.max.y = r.center().y + 2.;
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new().max_rect(line).layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                            ),
+                                            |ui| ui.add(label),
+                                        );
+                                        let status = egui::Rect::from_min_size(
+                                            line.left_bottom(),
+                                            Vec2::new(r.width().min(132.), 16.),
+                                        );
+                                        self.remote.badge(ui, status, true);
+                                    } else {
+                                        ui.add(label);
+                                    }
+                                },
+                            );
+                        }
+                        if vector {
+                            let r = egui::Rect::from_center_size(
+                                ui.max_rect().right_center() - Vec2::X * 40.,
+                                Vec2::new(78., 32.),
+                            );
+                            crate::vector::header(ui, state, r);
+                            return;
+                        }
+                        if browser || (tool && state.tab != InspectorTab::Transform) {
+                            return;
+                        }
+                        if focused && selected && state.tab != InspectorTab::Add {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if media {
+                                        crate::media_actions::menu(ui, state);
+                                    }
+                                    crate::rig::parent_button(ui, state, 34.);
+                                    if show_delete
+                                        && widgets::icon_button(
+                                            ui,
+                                            widgets::Icon::Delete,
+                                            false,
+                                            "Delete layer",
+                                        )
+                                        .clicked()
+                                    {
+                                        state.delete_selected_layers();
+                                    }
+                                },
+                            );
+                            return;
+                        }
+                    } else {
+                        if selection_header(ui, state) {
+                            return;
+                        }
+                        let media = state
+                            .selected()
+                            .is_some_and(|layer| layer.kind == state::LayerKind::Media);
+                        let reserve = if media { 210. } else { 185. };
+                        let width = (ui.available_width() - reserve).clamp(45., 245.);
+                        composition::title(ui, width, &mut self.project_name, state, None);
+                        let label = state
+                            .selected()
+                            .map_or("No layer selected", |l| l.name.as_str());
+                        let text_width = ui
+                            .painter()
+                            .layout_no_wrap(
+                                label.to_owned(),
+                                theme::font_semibold(10.5),
+                                palette.accent,
+                            )
+                            .size()
+                            .x;
+                        let width = (ui.available_width()
+                            - if media {
+                                176.
+                            } else if state.selected_layer.is_some() {
+                                132.
+                            } else {
+                                98.
+                            })
+                        .min(text_width + 18.)
+                        .clamp(30.0, 175.0);
+                        if ui
+                            .add_sized(
+                                [width, 20.0],
+                                egui::Button::new(
+                                    RichText::new(label)
+                                        .font(theme::font_semibold(10.5))
+                                        .color(palette.accent),
+                                )
+                                .truncate()
+                                .fill(palette.accent.gamma_multiply(0.10))
+                                .stroke(egui::Stroke::new(1., palette.accent.gamma_multiply(0.3)))
+                                .corner_radius(12.0),
+                            )
+                            .on_hover_text("Layer Info")
+                            .clicked()
+                        {
+                            state.tab = InspectorTab::Info;
+                            state.inspector_open = true;
+                        }
+                        if media {
+                            crate::media_actions::menu(ui, state);
+                        }
+                        if state.selected_layer.is_some() && ui.available_width() >= 114. {
+                            crate::rig::parent_button(ui, state, 34.);
+                        }
+                        if self.remote.active() {
+                            let mut area = ui.available_rect_before_wrap();
+                            area.max.x -= 88.;
+                            self.remote.badge(ui, area, area.width() < 187.);
+                        }
+                    }
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let export_response =
-                                widgets::icon_button(ui, widgets::Icon::Export, false, "Export");
-                            if export_response.clicked() {
-                                match viewport::export_svg(state) {
-                                    Ok(svg) => {
-                                        #[cfg(not(target_arch = "wasm32"))]
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .set_file_name(format!(
-                                                "{}.svg",
-                                                safe_filename(&self.project_name)
-                                            ))
-                                            .add_filter("SVG image", &["svg"])
-                                            .save_file()
-                                        {
-                                            match std::fs::write(&path, svg) {
-                                                Ok(()) => {
-                                                    self.status =
-                                                        format!("Exported {}", path.display())
-                                                }
-                                                Err(error) => {
-                                                    self.status = format!("Export failed: {error}")
-                                                }
-                                            }
-                                        }
-                                        #[cfg(target_arch = "wasm32")]
-                                        {
-                                            let file_name = format!(
-                                                "{}.svg",
-                                                safe_filename(&self.project_name)
-                                            );
-                                            let events = Rc::clone(&self.web_events);
-                                            let ctx = ctx.clone();
-                                            wasm_bindgen_futures::spawn_local(async move {
-                                                let result = async {
-                                                    let Some(file) = rfd::AsyncFileDialog::new()
-                                                        .set_file_name(&file_name)
-                                                        .add_filter("SVG image", &["svg"])
-                                                        .save_file()
-                                                        .await
-                                                    else {
-                                                        return Err(
-                                                            "SVG export cancelled".to_owned()
-                                                        );
-                                                    };
-                                                    file.write(svg.as_bytes())
-                                                        .await
-                                                        .map_err(|error| error.to_string())
-                                                        .map(|()| "SVG exported".to_owned())
-                                                }
-                                                .await;
-                                                events.borrow_mut().push(WebEvent::Message(result));
-                                                ctx.request_repaint();
-                                            });
-                                        }
-                                    }
-                                    Err(error) => self.status = format!("Export failed: {error}"),
-                                }
-                            }
-                            let settings_response = widgets::icon_button(
-                                ui,
-                                widgets::Icon::Settings,
-                                false,
-                                "Settings",
-                            );
-                            egui::Popup::menu(&settings_response).show(|ui| {
-                                ui.label(RichText::new("Settings").strong());
-                                ui.separator();
-                                if ui.button("Save").clicked() {
-                                    save_request = Some(false);
-                                    ui.close();
-                                }
-                                if ui.button("Save as…").clicked() {
-                                    save_request = Some(true);
-                                    ui.close();
-                                }
-                                if ui.button("Save to session").clicked() {
-                                    save_session_request = true;
-                                    ui.close();
-                                }
-                                if !status_message.is_empty() {
-                                    ui.separator();
-                                    ui.label(
-                                        RichText::new(status_message.clone())
-                                            .small()
-                                            .color(palette.text_muted),
-                                    );
-                                }
-                            });
+                            self.composition.buttons(ui, state);
                         });
                     });
                 });
@@ -4786,77 +3615,49 @@ impl MotionApp {
                 );
             });
 
-        let timeline_range = if mobile_layout {
-            150.0..=250.0
-        } else {
-            190.0..=268.0
-        };
-        let timeline_min = if mobile_layout { 150.0 } else { 190.0 };
-        let timeline_max = if mobile_layout { 250.0 } else { 268.0 };
-        egui::Panel::bottom("timeline_panel")
-            .default_size((root_ui.available_height() * 0.32).clamp(timeline_min, timeline_max))
-            .size_range(timeline_range)
-            .resizable(true)
-            .show(root_ui, |ui| timeline::draw(ui, state));
-
-        egui::CentralPanel::default().show(root_ui, |ui| viewport::draw(ui, state));
-        if mobile_layout && self.inspector_open && state.inspector_open {
-            let drawer_width = editor_rect.width().min(480.0);
-            let drawer_height = (editor_rect.height() * 0.76).clamp(240.0, 620.0);
-            egui::Window::new("Mobile inspector")
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(false)
-                .fixed_size(Vec2::new(drawer_width, drawer_height))
-                .anchor(egui::Align2::CENTER_BOTTOM, Vec2::ZERO)
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::palette().panel)
-                        .stroke(egui::Stroke::new(1.0, theme::palette().border))
-                        .inner_margin(egui::Margin::ZERO),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_sized([72.0, 40.0], egui::Button::new("Done"))
-                                .clicked()
-                            {
-                                state.inspector_open = false;
-                                self.inspector_open = false;
-                            }
-                        });
-                    });
-                    inspector::draw(ui, state);
-                });
+        if !mobile_layout {
+            let min_height = if editor_rect.height() < 480. && root_ui.available_width() >= 368. {
+                148.
+            } else {
+                190.
+            };
+            let tablet = editor_rect.width() <= 1100. && editor_rect.height() >= 610.;
+            let initial_height = if tablet {
+                (editor_rect.height() * 0.44).min(360.)
+            } else {
+                (editor_rect.height() * 0.34).min(268.)
+            };
+            egui::Panel::bottom("timeline_panel")
+                .default_size(initial_height.max(min_height))
+                .frame(egui::Frame::NONE)
+                .size_range(min_height..=(editor_rect.height() * 0.55).max(min_height))
+                .resizable(true)
+                .show(root_ui, |ui| timeline::draw(ui, state));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.session_sync_enabled && state.dirty {
-            let path = active_session_path();
-            match state
-                .sync_project()
-                .and_then(|()| crate::server::store_project(&state.project))
-            {
-                Ok(()) => {
-                    state.dirty = false;
-                    self.session_file_modified = std::fs::metadata(&path)
-                        .and_then(|metadata| metadata.modified())
-                        .ok();
-                    state.status = Some("Synced to shared web/MCP session".to_owned());
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(root_ui, |ui| {
+                if mobile_layout {
+                    crate::mobile::workspace(ui, state)
+                } else {
+                    viewport::draw(ui, state)
                 }
-                Err(error) => {
-                    state.status = Some(format!("Could not sync shared session: {error}"));
-                }
-            }
-        }
+            });
         if state.playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
-        if let Some(save_as) = save_request {
-            self.save_current(save_as, ctx);
-        }
-        if save_session_request {
-            self.save_to_session(ctx);
+        if let Some(action) =
+            self.composition
+                .overlays(ctx, state, &status_message, self.available_storage)
+        {
+            match action {
+                composition::Action::Save | composition::Action::Session => {
+                    self.save_to_session(ctx)
+                }
+                composition::Action::Export(format, width, height) => {
+                    self.export_composition(ctx, format, width, height)
+                }
+            }
         }
     }
 }
@@ -4865,107 +3666,146 @@ impl eframe::App for MotionApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         let now = Instant::now();
+        #[cfg(target_os = "android")]
+        if let Some((kind, result)) = crate::android::poll() {
+            match (kind, result) {
+                (_, Err(error)) => self.status = error,
+                (crate::android::Import::Project, Ok(Some(file))) => {
+                    self.import_zip(&ctx, file.path.clone())
+                }
+                (crate::android::Import::Fill(id), Ok(Some(file))) => {
+                    if let Some(editor) = self
+                        .editor
+                        .as_mut()
+                        .filter(|e| e.selected_layer.as_ref() == Some(&id))
+                    {
+                        inspector::import_fill_path(&ctx, editor, &file.path);
+                    }
+                }
+                (_, Ok(None)) => {}
+            }
+        }
         let dt = now.duration_since(self.previous_frame).as_secs_f32();
         self.previous_frame = now;
-        #[cfg(target_arch = "wasm32")]
-        self.process_web_events(&ctx);
-        #[cfg(target_arch = "wasm32")]
-        if self.web_list_pending {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        if self.output.reviewing() {
+            // The review covers the viewport. Don't keep rendering the editor
+            // and its effects behind each decoded frame.
+            self.sound.update(None);
+            self.poll_output(&ctx);
+            self.navigate_after_save(&ctx);
+            return;
         }
+        self.poll_view(&ctx);
         if self.page != ProjectPage::Editor && !self.projects_loaded {
             self.refresh_projects(&ctx);
         }
         self.apply_theme(&ctx);
+        self.remote.tick(&ctx, self.feed.reduced);
         if self.page == ProjectPage::Editor && self.editor.is_some() {
             self.editor_ui(root_ui, &ctx, dt);
+            if let Some(s) = self
+                .editor
+                .as_mut()
+                .filter(|_| self.page == ProjectPage::Editor)
+            {
+                crate::media::overlay(&ctx, s);
+            }
         } else {
+            self.videos.clear();
             self.home_ui(root_ui, &ctx);
         }
+        self.sound.update(
+            self.editor
+                .as_mut()
+                .filter(|_| self.page == ProjectPage::Editor),
+        );
+        if let Some(state) = self.editor.as_mut().filter(|s| {
+            self.session_sync_enabled
+                && !self.remote.conflict
+                && s.dirty
+                && s.timeline_drag_start.is_none()
+                && !ctx.input(|i| i.pointer.any_down())
+        }) {
+            match state
+                .sync_project()
+                .and_then(|()| self.remote.save(&state.project))
+            {
+                Ok(()) => {
+                    state.dirty = false;
+                    self.exit.error = None;
+                    state.status = Some("Synced to shared MCP session".to_owned());
+                }
+                Err(error) => {
+                    state.status = Some(format!("Could not sync shared session: {error}"));
+                    self.exit.error = state.status.clone();
+                }
+            }
+        }
+        self.poll_output(&ctx);
+        self.navigate_after_save(&ctx);
+        self.conflict_dialog(&ctx);
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn sync_native_session(
-    ctx: &egui::Context,
-    state: &mut EditorState,
-    sync_enabled: &mut bool,
-    session_file_modified: &mut Option<std::time::SystemTime>,
-    next_session_poll: &mut Instant,
-    status: &mut String,
-    project_name: &mut String,
-) {
-    let now = Instant::now();
-    if !*sync_enabled || *next_session_poll > now {
-        return;
-    }
-    *next_session_poll = now + std::time::Duration::from_secs(1);
-    let path = active_session_path();
-    let modified = match std::fs::metadata(&path).and_then(|metadata| metadata.modified()) {
-        Ok(modified) => modified,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            *status = format!("Could not check shared session: {error}");
-            return;
-        }
-    };
-    if *session_file_modified == Some(modified) || state.dirty {
-        return;
-    }
-    match load_project(&path) {
-        Ok(project) if project != state.project => {
-            *project_name = project.title.clone();
-            let mut replacement = EditorState::new(project, None);
-            load_image_previews(ctx, &mut replacement);
-            inspector::load_fill_previews(ctx, &mut replacement);
-            *state = replacement;
-            *session_file_modified = Some(modified);
-            *status = "Loaded changes from shared web/MCP session".to_owned();
-        }
-        Ok(_) => *session_file_modified = Some(modified),
-        Err(error) => *status = format!("Could not load shared session: {error}"),
-    }
+pub(crate) fn load_image_previews(ctx: &egui::Context, editor: &mut EditorState) {
+    load_project_images(ctx, editor, 2048);
 }
 
-fn load_image_previews(ctx: &egui::Context, editor: &mut EditorState) {
-    for layer in &editor.layers {
+pub(crate) fn load_project_images(ctx: &egui::Context, editor: &mut EditorState, limit: u32) {
+    if let Err(e) = crate::fonts::install(ctx, &editor.project) {
+        editor.status = Some(e);
+    }
+    let mut layers = Vec::new();
+    state::collect_layers(&editor.layers, &mut layers);
+    for layer in layers {
+        if editor.image_previews.contains_key(&layer.id) {
+            continue;
+        }
         let Some(source) = layer.source.as_deref() else {
             continue;
         };
         let loaded = if source.starts_with("data:image/") {
             let Some((header, payload)) = source.split_once(',') else {
                 editor.status = Some(format!(
-                    "Could not load preview {source}: malformed data URL"
+                    "Cannot preview {}. Malformed data URL.",
+                    layer.name
                 ));
                 continue;
             };
             if !header.ends_with(";base64") {
                 editor.status = Some(format!(
-                    "Could not load preview {source}: unsupported data URL"
+                    "Cannot preview {}. Unsupported data URL.",
+                    layer.name
                 ));
                 continue;
             }
 
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(payload)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| {
-                    image::load_from_memory(&bytes).map_err(|error| error.to_string())
-                })
+            crate::media::raw(payload).and_then(|bytes| crate::media::decode_image(&bytes))
         } else {
             let path = PathBuf::from(source);
             if !is_image(&path) {
                 continue;
             }
-            image::open(&path).map_err(|error| error.to_string())
+            use std::io::Read;
+            std::fs::File::open(&path)
+                .and_then(|file| {
+                    let mut bytes = Vec::new();
+                    file.take(20 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                })
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| crate::media::decode_image(&bytes))
         };
         match loaded {
             Ok(image) => {
                 let dimensions = [image.width(), image.height()];
-                let rgba = image.to_rgba8();
+                let rgba = if dimensions[0].max(dimensions[1]) > limit {
+                    image.thumbnail(limit, limit).into_rgba8()
+                } else {
+                    image.into_rgba8()
+                };
                 let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                    [dimensions[0] as usize, dimensions[1] as usize],
+                    [rgba.width() as usize, rgba.height() as usize],
                     rgba.as_raw(),
                 );
                 let texture = ctx.load_texture(
@@ -4978,7 +3818,7 @@ fn load_image_previews(ctx: &egui::Context, editor: &mut EditorState) {
                     .insert(layer.id.clone(), (texture, dimensions));
             }
             Err(error) => {
-                editor.status = Some(format!("Could not load preview {source}: {error}"));
+                editor.status = Some(format!("Cannot preview {}. {error}", layer.name));
             }
         }
     }
@@ -4995,47 +3835,36 @@ fn is_image(path: &std::path::Path) -> bool {
         })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn active_session_path() -> PathBuf {
     std::env::var_os("EXOALIGHT_PROJECT_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("exoalight-active-project.json"))
 }
 
-fn safe_filename(name: &str) -> String {
-    let filename: String = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if filename.trim_matches('_').is_empty() {
-        "untitled".to_owned()
-    } else {
-        filename
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn run_native() -> eframe::Result<()> {
+pub(crate) fn run_native(
+    reused_port: Option<u16>,
+    #[cfg(target_os = "android")] activity: android_activity::AndroidApp,
+) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
+        #[cfg(target_os = "android")]
+        android_app: Some(activity),
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title("ExoAlight")
+            .with_app_id("ExoAlight")
+            .with_icon(widgets::launcher_icon())
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([640.0, 420.0]),
+            .with_min_inner_size([280.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
         "ExoAlight",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::<MotionApp>::default())
+            let mut app = Box::<MotionApp>::default();
+            app.remote.reused_port = reused_port;
+            Ok(app)
         }),
     )
 }
@@ -5078,9 +3907,9 @@ mod responsive_layout_tests {
     #[test]
     fn editor_panels_follow_compact_and_wide_breakpoints() {
         let compact = responsive_editor_widths(900.0);
-        assert_eq!(compact.left_rail, 42.0);
-        assert_eq!(compact.right_rail, 48.0);
-        assert_eq!(compact.inspector_default, 244.0);
+        assert_eq!(compact.left_rail, 48.0);
+        assert_eq!(compact.right_rail, 56.0);
+        assert_eq!(compact.inspector_default, 256.0);
 
         let wide = responsive_editor_widths(1440.0);
         assert_eq!(wide.left_rail, 48.0);
@@ -5204,7 +4033,7 @@ mod responsive_layout_tests {
         let layout = responsive_editor_widths(640.0);
         let remaining_width =
             640.0 - layout.left_rail - layout.right_rail - layout.inspector_default;
-        assert!(remaining_width >= 300.0);
+        assert!(remaining_width >= 280.0);
         assert!(layout.inspector_default >= 208.0);
     }
 
@@ -5215,25 +4044,68 @@ mod responsive_layout_tests {
         let mut inspector_open = false;
         let mut tab = InspectorTab::Effects;
 
-        update_inspector_selection(&selected, &mut previous, &mut inspector_open, &mut tab);
+        update_inspector_selection(
+            &selected,
+            &mut previous,
+            &mut inspector_open,
+            &mut tab,
+            false,
+        );
         assert!(inspector_open);
         assert_eq!(tab, InspectorTab::LayerActions);
 
         inspector_open = false;
-        update_inspector_selection(&selected, &mut previous, &mut inspector_open, &mut tab);
+        update_inspector_selection(
+            &selected,
+            &mut previous,
+            &mut inspector_open,
+            &mut tab,
+            false,
+        );
         assert!(!inspector_open);
 
         selected = Some("layer-2".to_owned());
-        update_inspector_selection(&selected, &mut previous, &mut inspector_open, &mut tab);
+        update_inspector_selection(
+            &selected,
+            &mut previous,
+            &mut inspector_open,
+            &mut tab,
+            false,
+        );
         assert!(inspector_open);
 
         selected = None;
-        update_inspector_selection(&selected, &mut previous, &mut inspector_open, &mut tab);
+        update_inspector_selection(
+            &selected,
+            &mut previous,
+            &mut inspector_open,
+            &mut tab,
+            false,
+        );
         assert!(!inspector_open);
     }
 
     #[test]
-    fn settings_drawer_stays_pinned_to_the_right_after_resizing() {
+    fn multi_selection_keeps_inspector_closed_after_selection_changes() {
+        let mut previous = Some("layer-1".to_owned());
+        let selected = Some("layer-2".to_owned());
+        let mut inspector_open = true;
+        let mut tab = InspectorTab::LayerActions;
+
+        update_inspector_selection(
+            &selected,
+            &mut previous,
+            &mut inspector_open,
+            &mut tab,
+            true,
+        );
+
+        assert!(!inspector_open);
+        assert_eq!(previous, selected);
+    }
+
+    #[test]
+    fn settings_drawer_stays_pinned_to_the_menu_side_after_resizing() {
         let context = egui::Context::default();
         let mut app = MotionApp::default();
         app.settings_open = true;
@@ -5261,9 +4133,16 @@ mod responsive_layout_tests {
 
             let actual_rect = actual_rect.expect("open settings drawer should be rendered");
             let expected_rect = expected_rect.expect("egui content rect should be available");
-            let expected_width = (expected_rect.width() * 0.92).min(356.0);
+            let expected_width =
+                (expected_rect.width() * if width < 768. { 0.8 } else { 0.92 }).min(356.0);
             assert!(
-                (actual_rect.right() - expected_rect.right()).abs() < 0.5,
+                (if width < 768. {
+                    actual_rect.left() - expected_rect.left()
+                } else {
+                    actual_rect.right() - expected_rect.right()
+                })
+                .abs()
+                    < 0.5,
                 "viewport {width}x{height}, drawer rect {actual_rect:?}",
             );
             assert!((actual_rect.width() - expected_width).abs() < 0.5);
@@ -5379,5 +4258,2115 @@ mod responsive_layout_tests {
         output.drop_without_applying_deltas();
         assert!(pointer_clicked);
         assert!(!app.settings_open);
+    }
+}
+
+#[cfg(test)]
+mod editor_checks {
+
+    use super::*;
+    use crate::state::{AddSubTab, BorderShadowTab, FillMode, LayerKind, TransformSubTab};
+    use exoalign_shared::project::FrameRate;
+
+    fn phone_gesture(
+        ctx: &egui::Context,
+        app: &mut MotionApp,
+        size: Vec2,
+        start: egui::Pos2,
+        end: egui::Pos2,
+    ) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render_size(
+            ctx,
+            app,
+            size,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        if start != end {
+            for i in 1..=4 {
+                render_size(
+                    ctx,
+                    app,
+                    size,
+                    vec![egui::Event::PointerMoved(start.lerp(end, i as f32 / 4.))],
+                );
+            }
+        }
+        render_size(ctx, app, size, vec![button(end, false)]);
+        render_size(ctx, app, size, vec![]);
+    }
+
+    fn phone_label(
+        ctx: &egui::Context,
+        app: &mut MotionApp,
+        size: Vec2,
+        target: &str,
+    ) -> egui::Pos2 {
+        let labels = render_size(ctx, app, size, vec![]);
+        labels
+            .iter()
+            .find(|(s, _)| s == target)
+            .unwrap_or_else(|| panic!("Missing {target} in {labels:?}"))
+            .1
+            .center()
+    }
+
+    #[test]
+    fn native_home_and_editor_follow_resizes_and_display_scale() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let mut home = MotionApp::default();
+        for (w, h, dpr) in [
+            (1280., 800., 1.25),
+            (412., 924., 2.625),
+            (258., 574., 2.),
+            (360., 716., 3.),
+            (412., 924., 2.625),
+        ] {
+            let size = Vec2::new(w, h);
+            let input = || {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(dpr);
+                raw
+            };
+            for editor_open in [false, true] {
+                for _ in 0..2 {
+                    let out = ctx.run_ui(input(), |ui| {
+                        if editor_open {
+                            app.editor_ui(ui, &ctx, 0.016)
+                        } else {
+                            home.home_ui(ui, &ctx)
+                        }
+                    });
+                    out.drop_without_applying_deltas();
+                }
+                let out = ctx.run_ui(input(), |ui| {
+                    if editor_open {
+                        app.editor_ui(ui, &ctx, 0.016)
+                    } else {
+                        home.home_ui(ui, &ctx)
+                    }
+                });
+                if w < 600. {
+                    let labels: Vec<_> = out
+                        .shapes
+                        .iter()
+                        .filter_map(|s| {
+                            if let egui::Shape::Text(t) = &s.shape {
+                                Some((
+                                    t.galley.text(),
+                                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                                ))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let bounds = |label: &str| {
+                        labels
+                            .iter()
+                            .find(|(n, _)| *n == label)
+                            .unwrap_or_else(|| panic!("missing {label} at {size:?}"))
+                            .1
+                    };
+                    if editor_open {
+                        assert!((bounds("00:00:00").center().x - w / 2.).abs() < 2.);
+                        assert!(bounds("Effects").right() <= w);
+                    } else {
+                        let mut right = 0.;
+                        for label in ["Home", "Tutorials", "+", "Templates", "Projects"] {
+                            let r = labels
+                                .iter()
+                                .find(|(s, b)| *s == label && b.center().y > h - 68.)
+                                .unwrap_or_else(|| panic!("missing nav {label} at {size:?}"))
+                                .1;
+                            assert!(
+                                r.left() >= right && r.right() <= w && r.bottom() <= h,
+                                "{label} {r:?} at {size:?}"
+                            );
+                            right = r.right();
+                        }
+                        for title in ["“Where do I start?”", "Getting started  ·  8 steps"] {
+                            let r = bounds(title);
+                            assert!(
+                                labels
+                                    .iter()
+                                    .filter(|(n, _)| *n == "View all ›")
+                                    .all(|(_, b)| !r.intersects(*b)),
+                                "{title} at {size:?}"
+                            );
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    fn hold_phone_layer(ctx: &egui::Context, app: &mut MotionApp, size: Vec2, start: egui::Pos2) {
+        render_size(
+            ctx,
+            app,
+            size,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(ctx.input(|i| i.time) + 0.43),
+                ..Default::default()
+            },
+            |ui| app.editor_ui(ui, ctx, 0.016),
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn layer_gestures_remain_distinct_across_native_layouts() {
+        for (w, h) in [(360., 800.), (768., 1024.), (1280., 800.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let size = Vec2::new(w, h);
+            let mut app = editor();
+            let st = app.editor.as_mut().unwrap();
+            st.select_layer(None);
+            let first = st.layers[0].id.clone();
+            let history = st.undo_stack.len();
+            for _ in 0..4 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let row = |app: &mut MotionApp, label: &str| {
+                render_size(&ctx, app, size, vec![])
+                    .into_iter()
+                    .filter(|(text, _)| text == label)
+                    .map(|(_, rect)| rect.center().y)
+                    .max_by(f32::total_cmp)
+                    .unwrap()
+            };
+            let release = |pos| {
+                vec![
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerGone,
+                ]
+            };
+            let first_y = row(&mut app, "Rectangle 1");
+            let second_y = row(&mut app, "Circle 1");
+            let gap = egui::pos2(w * 0.36, first_y);
+            let drop = egui::pos2(gap.x, second_y);
+            hold_phone_layer(&ctx, &mut app, size, gap);
+            render_size(&ctx, &mut app, size, vec![egui::Event::PointerMoved(drop)]);
+            assert!(
+                (row(&mut app, "Rectangle 1") - second_y).abs() < 2.,
+                "{size:?}"
+            );
+            render_size(&ctx, &mut app, size, release(drop));
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(st.layers[1].id, first);
+            assert!(!st.inspector_open && st.selected_layer.is_none());
+            let scrub = egui::pos2(w * 0.56, second_y + 26.);
+            phone_gesture(&ctx, &mut app, size, scrub, scrub - egui::Vec2::X * 52.);
+            let time = app.editor.as_ref().unwrap().playhead_sec;
+            assert!(time > 0., "{size:?}");
+            let thumb = egui::pos2(if w > 1000. { 96. } else { 44. }, first_y);
+            hold_phone_layer(&ctx, &mut app, size, thumb);
+            let end = egui::pos2(thumb.x, second_y);
+            render_size(&ctx, &mut app, size, vec![egui::Event::PointerMoved(end)]);
+            render_size(&ctx, &mut app, size, release(end));
+            render_size(&ctx, &mut app, size, vec![]);
+            let st = app.editor.as_ref().unwrap();
+            assert!(st.is_multi() && !st.inspector_open, "{size:?}, {thumb:?}");
+            assert_eq!(st.selected_ids.len(), 2, "{size:?}");
+            assert!(st.layers.iter().all(|l| l.visible && l.start_sec == 0.));
+            assert_eq!(st.playhead_sec, time);
+            assert_eq!(st.undo_stack.len(), history + 1);
+        }
+    }
+
+    #[test]
+    fn phone_layer_hold_expands_focused_tracks_and_reorders_both_ways() {
+        for (w, h, from, x) in [(258., 574., 0, 90.), (360., 716., 1, 90.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let size = Vec2::new(w, h);
+            let st = app.editor.as_mut().unwrap();
+            let id = st.layers[from].id.clone();
+            let name = st.layers[from].name.clone();
+            let other = st.layers[1 - from].name.clone();
+            st.select_layer(Some(id.clone()));
+            let history = st.undo_stack.len();
+            for _ in 0..4 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let track = |app: &mut MotionApp, label: &str| {
+                render_size(&ctx, app, size, vec![])
+                    .into_iter()
+                    .find(|(text, b)| text == label && b.center().y > size.y * 0.4)
+                    .unwrap_or_else(|| panic!("Missing track {label} at {size:?}"))
+                    .1
+                    .center()
+            };
+            let y = track(&mut app, &name).y;
+            let start = egui::pos2(x, y);
+            hold_phone_layer(&ctx, &mut app, size, start);
+            assert_eq!(
+                app.editor.as_ref().unwrap().timeline_reorder_drag.as_ref(),
+                Some(&id)
+            );
+            let expanded = track(&mut app, &name);
+            assert!((expanded.y - y).abs() < 2.);
+            let end = egui::pos2(x, track(&mut app, &other).y);
+            render_size(&ctx, &mut app, size, vec![egui::Event::PointerMoved(end)]);
+            assert_eq!(
+                app.editor.as_ref().unwrap().timeline_reorder_target,
+                Some(1 - from)
+            );
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    egui::Event::PointerButton {
+                        pos: end,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerGone,
+                ],
+            );
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let restored = track(&mut app, &name);
+            assert!((restored.y - y).abs() < 2.);
+            let st = app.editor.as_mut().unwrap();
+            assert_eq!(st.layers[1 - from].id, id);
+            assert!(st.layers[1 - from].visible && st.inspector_open);
+            assert_eq!(st.undo_stack.len(), history + 1);
+            st.sync_project().unwrap();
+            let reopened = EditorState::new(st.project.clone(), None);
+            assert_eq!(reopened.layers[1 - from].id, id);
+            st.undo();
+            assert_eq!(st.layers[from].id, id);
+        }
+    }
+
+    #[test]
+    fn project_title_focus_keeps_layer_badge_clear_on_tablet_and_desktop() {
+        for size in [
+            Vec2::new(1024., 768.),
+            Vec2::new(1280., 800.),
+            Vec2::new(1920., 920.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            app.project_name = "New Project 1".into();
+            app.editor.as_mut().unwrap().layers[0].name = "Pointer 1".into();
+            let header = |app: &mut MotionApp, label: &str| {
+                let text = render_size(&ctx, app, size, vec![]);
+                text.iter()
+                    .find(|(s, r)| s == label && r.center().y < 60.)
+                    .unwrap_or_else(|| panic!("Missing {label} at {size:?}"))
+                    .1
+            };
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let before = header(&mut app, "Pointer 1");
+            let title = header(&mut app, "New Project 1");
+            phone_gesture(&ctx, &mut app, size, title.center(), title.center());
+            assert!(ctx.egui_wants_keyboard_input());
+            let focused = header(&mut app, "Pointer 1");
+            assert!(
+                (before.left() - focused.left()).abs() < 1.,
+                "{size:?}: {before:?} vs {focused:?}"
+            );
+            let clear = egui::pos2(title.left() + 245. - 16., title.center().y);
+            phone_gesture(&ctx, &mut app, size, clear, clear);
+            assert!(app.project_name.is_empty());
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Text("Long project name ".repeat(6))],
+            );
+            assert!(app.project_name.starts_with("Long project name"));
+            assert!((before.left() - header(&mut app, "Pointer 1").left()).abs() < 1.);
+        }
+    }
+
+    #[test]
+    fn timing_timestamp_marks_displayed_frame_without_menu_or_seek() {
+        for size in [
+            Vec2::new(360., 716.),
+            Vec2::new(768., 1024.),
+            Vec2::new(1280., 800.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let s = app.editor.as_mut().unwrap();
+            let frame = 13 * 60 + 26;
+            s.seek_frame(frame);
+            let selection = s.selected_layer.clone();
+            let history = s.undo_stack.len();
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let badge = render_size(&ctx, &mut app, size, vec![])
+                .into_iter()
+                .filter(|(text, _)| text == "00:13:26")
+                .max_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y))
+                .unwrap()
+                .1
+                .center();
+            for pos in [badge + Vec2::X * 18., badge] {
+                phone_gesture(&ctx, &mut app, size, pos, pos);
+                let s = app.editor.as_ref().unwrap();
+                assert!(!egui::Popup::is_any_open(&ctx));
+                assert_eq!(s.timecode(), "00:13:26");
+                assert_eq!(s.markers, vec![frame as f32 / 60.]);
+                assert_eq!(s.selected_layer, selection);
+                assert_eq!(s.undo_stack.len(), history + 1);
+            }
+            phone_gesture(&ctx, &mut app, size, badge, badge + Vec2::X * 48.);
+            let s = app.editor.as_mut().unwrap();
+            assert!(s.frame(s.playhead_sec) < frame);
+            assert_eq!(s.markers.len(), 1);
+            s.undo();
+            assert!(s.markers.is_empty());
+            s.redo();
+            s.sync_project().unwrap();
+            let reopened = EditorState::new(s.project.clone(), None);
+            assert_eq!(reopened.markers, s.markers);
+        }
+    }
+
+    #[test]
+    fn timing_phone_caps_and_center_survive_forward_and_backward_scrub() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(360., 716.);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.layers[0].end_sec = 1.5;
+        s.tab = InspectorTab::LayerActions;
+        let id = s.layers[0].id.clone();
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        for (cap, delta) in [("›", 36.), ("‹", 36.)] {
+            let from = phone_label(&ctx, &mut app, size, cap);
+            phone_gesture(&ctx, &mut app, size, from, from + Vec2::X * delta);
+        }
+        let s = app.editor.as_ref().unwrap();
+        assert_eq!((s.layers[0].start_sec, s.layers[0].end_sec), (0.5, 2.));
+        for (from, to, code) in [(300., 120., "00:02:30"), (120., 228., "00:01:00")] {
+            let time = app.editor.as_ref().unwrap().timecode();
+            let y = phone_label(&ctx, &mut app, size, &time).y;
+            phone_gesture(&ctx, &mut app, size, egui::pos2(from, y), egui::pos2(to, y));
+            assert!((phone_label(&ctx, &mut app, size, code).x - 180.).abs() < 1.);
+            assert_eq!(
+                app.editor.as_ref().unwrap().selected_layer.as_ref(),
+                Some(&id)
+            );
+        }
+    }
+
+    #[test]
+    fn phone_layer_full_length_clip_moves_with_keys_and_undo_restores_duration() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(360., 716.);
+        let mut app = editor();
+        let st = app.editor.as_mut().unwrap();
+        st.add_layer(LayerKind::Shape, "Circle", "Circle", Color32::WHITE);
+        let name = st.layers[0].name.clone();
+        let duration = st.duration_sec;
+        assert_eq!(st.layers[0].end_sec, duration);
+        crate::inspector::keyframe(st);
+        st.tab = InspectorTab::LayerActions;
+        let history = st.undo_stack.len();
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let y = render_size(&ctx, &mut app, size, vec![])
+            .into_iter()
+            .find(|(s, b)| s == &name && b.center().y > 300.)
+            .unwrap()
+            .1
+            .center()
+            .y;
+        let start = egui::pos2(220., y);
+        phone_gesture(&ctx, &mut app, size, start, start + Vec2::X * 72.);
+        let st = app.editor.as_mut().unwrap();
+        assert_eq!(st.undo_stack.len(), history + 1);
+        assert_eq!(st.layers[0].start_sec, 1.);
+        assert_eq!(st.layers[0].end_sec, duration + 1.);
+        assert_eq!(st.layers[0].transform_keyframes[0].time_sec, 1.);
+        assert_eq!(st.duration_sec, duration + 1.);
+        st.sync_project().unwrap();
+        let reopened = EditorState::new(st.project.clone(), None);
+        assert_eq!(reopened.duration_sec, duration + 1.);
+        assert_eq!(reopened.layers[0].start_sec, 1.);
+        st.undo();
+        assert_eq!(st.layers[0].start_sec, 0.);
+        assert_eq!(st.duration_sec, duration);
+        st.redo();
+        assert_eq!(st.duration_sec, duration + 1.);
+    }
+
+    #[test]
+    fn phone_layer_actions_open_only_from_transport() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(258., 574.);
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let top = egui::pos2(236., 21.);
+        phone_gesture(&ctx, &mut app, size, top, top);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(!labels.iter().any(|(s, _)| s == "Select All Layers"));
+        assert!(labels.iter().any(|(s, _)| s == "+ New Null parent"));
+        let away = egui::pos2(20., 90.);
+        phone_gesture(&ctx, &mut app, size, away, away);
+        let ruler = phone_label(&ctx, &mut app, size, "00:00:00");
+        let menu = egui::pos2(203., ruler.y - 41.);
+        phone_gesture(&ctx, &mut app, size, menu, menu);
+        let duplicate = phone_label(&ctx, &mut app, size, "Duplicate 1 Layer");
+        assert!(duplicate.y > menu.y);
+        let last = phone_label(&ctx, &mut app, size, "Deselect Layer");
+        assert!(last.y < size.y - 6.);
+        phone_gesture(&ctx, &mut app, size, duplicate, duplicate);
+        assert_eq!(app.editor.as_ref().unwrap().layers.len(), 3);
+    }
+
+    #[test]
+    fn phone_text_entry_and_font_changes_survive_reopen() {
+        for (w, h) in [(258., 574.), (360., 716.), (360., 430.)] {
+            let size = Vec2::new(w, h);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            app.editor.as_mut().unwrap().tab = InspectorTab::Add;
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let tap_label = |app: &mut MotionApp, label: &str| {
+                let pos = phone_label(&ctx, app, size, label);
+                phone_gesture(&ctx, app, size, pos, pos);
+            };
+            tap_label(&mut app, "Text");
+            assert!(crate::text_tool::editing(app.editor.as_ref().unwrap()));
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Text("hello".into())],
+            );
+            let layer = &app.editor.as_ref().unwrap().layers[0];
+            assert_eq!(layer.text, "hello");
+            assert_eq!(layer.name, "hello");
+            let initial = layer.scale;
+            let height = h - 42.;
+            let pos = egui::pos2(
+                w * (0.5 + initial[0] * 0.5),
+                42. + (height - (height * 0.14).clamp(56., 72.)) * 0.5,
+            );
+            phone_gesture(&ctx, &mut app, size, pos, pos + Vec2::X * 25.);
+            let layer = &app.editor.as_ref().unwrap().layers[0];
+            assert!(layer.scale[0] > initial[0], "{w}");
+            assert_eq!(layer.scale[1], initial[1]);
+            tap_label(&mut app, "Inter Regular");
+            if h < 450. {
+                tap_label(&mut app, "Search fonts");
+                render_size(
+                    &ctx,
+                    &mut app,
+                    size,
+                    vec![egui::Event::Text("inter bold".into())],
+                );
+            }
+            tap_label(&mut app, "Inter Bold Italic");
+            let layer = &app.editor.as_ref().unwrap().layers[0];
+            assert_eq!(layer.text_style.face, crate::text_tool::Face::Bold);
+            assert!(layer.text_style.italic);
+            tap_label(&mut app, "18pt");
+            let slider = egui::pos2(w * 0.7, 64.);
+            phone_gesture(&ctx, &mut app, size, slider, slider);
+            assert!(app.editor.as_ref().unwrap().layers[0].scale[1] > initial[1]);
+            let color = egui::pos2(w - if w == 258. { 51. } else { 62. }, 21.);
+            phone_gesture(&ctx, &mut app, size, color, color);
+            let red = egui::pos2(if w == 258. { 35. } else { 104. }, 88.);
+            phone_gesture(&ctx, &mut app, size, red, red);
+            assert_eq!(
+                app.editor.as_ref().unwrap().layers[0].color,
+                [255, 68, 68, 255]
+            );
+            let done = egui::pos2(w - 22., 21.);
+            phone_gesture(&ctx, &mut app, size, done, done);
+            let st = app.editor.as_mut().unwrap();
+            assert_eq!(st.tab, InspectorTab::LayerActions);
+            st.sync_project().unwrap();
+            let reopened = EditorState::new(st.project.clone(), None);
+            assert_eq!(reopened.layers[0].text, "hello");
+            assert_eq!(reopened.layers[0].text_style, st.layers[0].text_style);
+            let svg = crate::viewport::export_svg(&reopened).unwrap();
+            assert!(svg.contains(r#"font-weight="700" font-style="italic""#));
+        }
+    }
+
+    #[test]
+    fn vector_pad_canvas_drag_and_contours_on_phone_and_tablet() {
+        for (w, h) in [(258., 574.), (360., 716.), (1024., 768.)] {
+            let size = Vec2::new(w, h);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            let st = app.editor.as_mut().unwrap();
+            st.tab = InspectorTab::Add;
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let label = if w == 360. {
+                "Vector\nDrawing"
+            } else {
+                "Vector"
+            };
+            let pos = phone_label(&ctx, &mut app, size, label);
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+            let st = app.editor.as_ref().unwrap();
+            assert!(crate::vector::editing(st), "{size:?}");
+            let pad = phone_label(
+                &ctx,
+                &mut app,
+                size,
+                if w == 360. {
+                    "Swipe here to position next\npoint, then tap here to place it"
+                } else {
+                    "Swipe to position\nTap to place a point"
+                },
+            );
+            phone_gesture(&ctx, &mut app, size, pad, pad);
+            phone_gesture(&ctx, &mut app, size, pad, pad + Vec2::new(46., -24.));
+            phone_gesture(&ctx, &mut app, size, pad, pad);
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(
+                st.layers[0].vector.as_ref().unwrap().contours[0]
+                    .points
+                    .len(),
+                2
+            );
+            let start = egui::pos2(
+                if w > 600. { 380. } else { w / 2. },
+                if w > 600. {
+                    236.
+                } else if w == 360. {
+                    216.
+                } else {
+                    179.
+                },
+            );
+            let bottom = start + Vec2::new(-34., 37.);
+            phone_gesture(&ctx, &mut app, size, bottom, bottom);
+            let st = app.editor.as_ref().unwrap();
+            let before = st.layers[0].vector.as_ref().unwrap().contours.clone();
+            assert_eq!(before[0].points.len(), 3);
+            let n = st.undo_stack.len();
+            phone_gesture(&ctx, &mut app, size, bottom, bottom + Vec2::new(18., -26.));
+            let st = app.editor.as_mut().unwrap();
+            assert_eq!(st.undo_stack.len(), n + 1);
+            assert_ne!(st.layers[0].vector.as_ref().unwrap().contours, before);
+            st.undo();
+            assert_eq!(st.layers[0].vector.as_ref().unwrap().contours, before);
+            let add = egui::pos2(if w > 600. { 948. } else { w - 26. }, 21.);
+            phone_gesture(&ctx, &mut app, size, add, add);
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(
+                st.layers[0].vector.as_ref().unwrap().contours.len(),
+                2,
+                "{size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_phone_can_tap_last_lighten_option_and_box_blur_key() {
+        let size = Vec2::new(258., 574.);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        render_size(&ctx, &mut app, size, vec![]);
+        let st = app.editor.as_mut().unwrap();
+        st.tab = InspectorTab::Blending;
+        st.blending_open_group = Some("Lighten".into());
+        let pos = phone_label(&ctx, &mut app, size, "Linear Dodge");
+        assert!(pos.y < size.y - 8.);
+        phone_gesture(&ctx, &mut app, size, pos, pos);
+        let st = app.editor.as_mut().unwrap();
+        assert_eq!(st.layers[0].blend_mode, state::BlendMode::LinearDodge);
+        assert!(inspector::add_catalog_effect(st, "boxblur"));
+        st.tab = InspectorTab::Effects;
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert_eq!(
+            labels.iter().filter(|(text, _)| text == "Strength").count(),
+            1
+        );
+        assert!(!labels
+            .iter()
+            .any(|(text, _)| matches!(text.as_str(), "Iterations" | "Scale" | "Style")));
+        let pos = egui::pos2(21., 475.);
+        phone_gesture(&ctx, &mut app, size, pos, pos);
+        let st = app.editor.as_ref().unwrap();
+        assert_eq!(st.layers[0].effects[0].keyframes["strength"][0].frame, 0);
+    }
+
+    #[test]
+    fn phone_shape_pages_swipe_then_insert_at_the_playhead() {
+        let size = Vec2::new(360., 716.);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.seek(1.);
+        state.tab = InspectorTab::Add;
+        state.add_tab = AddSubTab::Shape;
+        for _ in 0..2 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        phone_gesture(
+            &ctx,
+            &mut app,
+            size,
+            egui::pos2(236., 557.),
+            egui::pos2(80., 557.),
+        );
+        let pos = egui::pos2(92., 664.);
+        phone_gesture(&ctx, &mut app, size, pos, pos);
+        let st = app.editor.as_mut().unwrap();
+        assert_eq!(st.layers[0].shape, "Heart");
+        assert_eq!(st.layers[0].start_sec, 1.);
+        assert_eq!(st.tab, InspectorTab::LayerActions);
+        st.undo();
+        assert_eq!(st.layers.len(), 2);
+    }
+
+    #[test]
+    fn phone_color_key_and_opacity_reopen_independently() {
+        let size = Vec2::new(258., 574.);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        render_size(&ctx, &mut app, size, vec![]);
+        for tab in [InspectorTab::ColorFill, InspectorTab::Blending] {
+            let state = app.editor.as_mut().unwrap();
+            state.tab = tab;
+            state.seek(0.);
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let pos = egui::pos2(20., 476.);
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+            let state = app.editor.as_mut().unwrap();
+            state.seek(1.);
+            if tab == InspectorTab::ColorFill {
+                state.layers[0].color = [176, 91, 44, 255];
+            } else {
+                state.layers[0].opacity = 0.4;
+            }
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+        }
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!(state.layers[0].color_keyframes.len(), 2);
+        assert_eq!(state.layers[0].opacity_keyframes.len(), 2);
+        state.sync_project().unwrap();
+        let mut reopened = EditorState::new(state.project.clone(), None);
+        reopened.seek(0.5);
+        assert_eq!(reopened.layers[0].color, [126, 100, 100, 255]);
+        assert!((reopened.layers[0].opacity - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn phone_multi_key_drag_duplicate_delete_and_reopen() {
+        use crate::animation::Curve;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(258., 580.);
+        render_size(&ctx, &mut app, size, vec![]);
+        let state = app.editor.as_mut().unwrap();
+        for t in [0., 1., 2.] {
+            state.seek(t);
+            state.layers[0].rotation = t * 20.;
+            inspector::keyframe(state);
+        }
+        state.layers[0].transform_keyframes[0].curve = Some(Curve::Hold);
+        let history = state.undo_stack.len();
+        state.seek(0.);
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let more = egui::pos2(28., 552.);
+        phone_gesture(&ctx, &mut app, size, more, more);
+        tap(&mut app, "0f");
+        tap(&mut app, "60f");
+        let shift = phone_label(&ctx, &mut app, size, "Drag to shift");
+        phone_gesture(&ctx, &mut app, size, shift, shift + Vec2::X * 30.);
+        let frames = |app: &MotionApp| {
+            app.editor.as_ref().unwrap().layers[0]
+                .transform_keyframes
+                .iter()
+                .map(|k| (k.time_sec * 60.).round() as i64)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(frames(&app), [5, 65, 120]);
+        assert_eq!(app.editor.as_ref().unwrap().undo_stack.len(), history + 1);
+        let row = phone_label(&ctx, &mut app, size, "Rectangle 1");
+        let at = egui::pos2(133., row.y);
+        phone_gesture(&ctx, &mut app, size, at, at + Vec2::X * 25.8);
+        assert_eq!(frames(&app), [35, 95, 120]);
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!(state.layers[0].start_sec, 0.);
+        assert_eq!(state.undo_stack.len(), history + 2);
+        state.seek(3.);
+        tap(&mut app, "Duplicate here");
+        assert_eq!(frames(&app), [35, 95, 120, 180, 240]);
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!(state.undo_stack.len(), history + 3);
+        let keys = &state.layers[0].transform_keyframes;
+        assert_eq!(keys[3].curve, Some(Curve::Hold));
+        assert_eq!(keys[4].rotation, 20.);
+        state.sync_project().unwrap();
+        let mut reopened = EditorState::new(
+            serde_json::from_slice(&serde_json::to_vec(&state.project).unwrap()).unwrap(),
+            None,
+        );
+        reopened.seek(3.75);
+        assert_eq!(reopened.layers[0].rotation, 0.);
+        reopened.seek(4.);
+        assert_eq!(reopened.layers[0].rotation, 20.);
+        tap(&mut app, "Delete");
+        assert_eq!(frames(&app), [35, 95, 120]);
+        app.editor.as_mut().unwrap().undo();
+        assert_eq!(frames(&app), [35, 95, 120, 180, 240]);
+        app.editor.as_mut().unwrap().undo();
+        assert_eq!(frames(&app), [35, 95, 120]);
+        app.editor.as_mut().unwrap().redo();
+        assert_eq!(frames(&app), [35, 95, 120, 180, 240]);
+    }
+
+    #[test]
+    fn key_moves_reject_collisions_and_clip_overflow_without_partial_edits() {
+        use crate::{animation::Channel, key_editor::Edit};
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        for (channel, time) in [
+            (Channel::X, 0.),
+            (Channel::Y, 1.),
+            (Channel::X, 1.),
+            (Channel::X, 3.),
+        ] {
+            s.transform_channel = channel;
+            s.seek(time);
+            inspector::keyframe(s);
+        }
+        s.key_selection = Some(Default::default());
+        s.pick_key(0.);
+        s.pick_key(1.);
+        let before = s.layers[0].transform_keyframes.clone();
+        let history = s.undo_stack.len();
+        s.dirty = false;
+        for action in [
+            Edit::Shift(-1),
+            Edit::Shift(120),
+            Edit::Shift(661),
+            Edit::Duplicate,
+        ] {
+            s.edit_keys(action);
+            assert_eq!(s.layers[0].transform_keyframes, before);
+            assert_eq!(s.undo_stack.len(), history);
+            assert!(!s.dirty);
+        }
+        s.edit_keys(Edit::Shift(60));
+        assert_eq!(s.undo_stack.len(), history + 1);
+        let keys = &s.layers[0].transform_keyframes;
+        assert_eq!(
+            keys.iter().map(|k| k.time_sec).collect::<Vec<_>>(),
+            [1., 1., 2., 3.]
+        );
+        assert!(keys.contains(&before[1]));
+        s.undo();
+        assert_eq!(s.layers[0].transform_keyframes, before);
+    }
+
+    #[test]
+    fn legacy_subframe_keys_snap_only_when_moved_and_respect_trimmed_bounds() {
+        use crate::key_editor::Edit;
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        for t in [1., 2.] {
+            state.seek(t);
+            inspector::keyframe(state);
+        }
+        let layer = &mut state.layers[0];
+        layer.start_sec = 0.004;
+        layer.end_sec = 2.996;
+        layer.transform_keyframes[0].time_sec = 1.002;
+        layer.transform_keyframes[1].time_sec = 2.005;
+        let before = layer.transform_keyframes.clone();
+        state.key_selection = Some(Default::default());
+        state.pick_key(1.002);
+        for delta in [-60, 60, 120] {
+            state.edit_keys(Edit::Shift(delta));
+            assert_eq!(state.layers[0].transform_keyframes, before);
+        }
+        state.edit_keys(Edit::Shift(1));
+        let moved = &state.layers[0].transform_keyframes;
+        assert_eq!(moved[0].time_sec, 61. / 60.);
+        assert_eq!(moved[1], before[1]);
+        state.undo();
+        assert_eq!(state.layers[0].transform_keyframes, before);
+    }
+
+    #[test]
+    fn phone_parameter_jumps_follow_clip_start_without_changing_history() {
+        use exoalign_shared::project::{Interpolation, Keyframe};
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(320., 640.);
+        render_size(&ctx, &mut app, size, vec![]);
+        let state = app.editor.as_mut().unwrap();
+        assert!(inspector::add_catalog_effect(state, "scaleassist"));
+        state.tab = InspectorTab::Effects;
+        let start = 2.125;
+        state.layers[0].start_sec = start;
+        let keys = [0, 30, 60]
+            .into_iter()
+            .map(|frame| Keyframe {
+                frame,
+                value: (1. + frame as f32 / 100.).into(),
+                interpolation: Interpolation::Linear,
+            })
+            .collect();
+        state.layers[0].effects[0]
+            .keyframes
+            .insert("scale".into(), keys);
+        state.seek(0.);
+        state.dirty = false;
+        let history = state.undo_stack.len();
+        for (label, at) in [
+            ("0f ›", 0.),
+            ("30f ›", 0.5),
+            ("60f ›", 1.),
+            ("‹ 30f", 0.5),
+            ("‹ 0f", 0.),
+        ] {
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let pos = phone_label(&ctx, &mut app, size, label);
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(state.playhead_sec, start + at);
+            assert_eq!(state.undo_stack.len(), history);
+            assert!(!state.dirty);
+        }
+    }
+
+    #[test]
+    fn phone_curve_clipboard_transfers_only_outgoing_timing() {
+        use crate::animation::{Channel, Curve};
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(360., 740.);
+        render_size(&ctx, &mut app, size, vec![]);
+        let state = app.editor.as_mut().unwrap();
+        for channel in [Channel::All, Channel::Rotation] {
+            state.transform_channel = channel;
+            for time in [0., 1., 2.] {
+                state.seek(time);
+                state.layers[0].rotation = 40. * time;
+                inspector::keyframe(state);
+            }
+        }
+        let curve = Curve::Cubic([0.3, 0., 0.4, 1.]);
+        state.layers[0].transform_keyframes[0].curve = Some(curve);
+        state.transform_channel = Channel::All;
+        state.transform_curve_open = true;
+        state.seek(0.3);
+        let history = state.undo_stack.len();
+        let mut expected = state.layers[0].transform_keyframes.clone();
+        let action = |app: &mut MotionApp, label: &str| {
+            for _ in 0..3 {
+                render_size(&ctx, app, size, vec![]);
+            }
+            let menu = egui::pos2(26., 709.);
+            phone_gesture(&ctx, app, size, menu, menu);
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        action(&mut app, "Copy Curve");
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!(state.curve_clipboard, Some(curve));
+        assert_eq!(state.undo_stack.len(), history);
+        state.seek(1.25);
+        action(&mut app, "Paste Curve");
+        expected[2].curve = Some(curve);
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!(state.layers[0].transform_keyframes, expected);
+        state.transform_channel = Channel::Rotation;
+        action(&mut app, "Paste to all segments");
+        let state = app.editor.as_mut().unwrap();
+        let mut pasted = expected.clone();
+        pasted[1].curve = Some(curve);
+        pasted[3].curve = Some(curve);
+        assert_eq!(state.layers[0].transform_keyframes, pasted);
+        assert_eq!(state.undo_stack.len(), history + 2);
+        state.sync_project().unwrap();
+        let reopened = EditorState::new(state.project.clone(), None);
+        assert_eq!(reopened.layers[0].transform_keyframes, pasted);
+        state.undo();
+        assert_eq!(state.layers[0].transform_keyframes, expected);
+    }
+
+    #[test]
+    fn fx_sheet_selects_presets_without_modifying_the_layer_on_open() {
+        for size in [
+            Vec2::new(258., 574.),
+            Vec2::new(360., 716.),
+            Vec2::new(768., 1024.),
+            Vec2::new(1024., 768.),
+            Vec2::new(1280., 800.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            let st = app.editor.as_mut().unwrap();
+            st.tab = InspectorTab::Browser;
+            st.effect_browser_category = Some("color".into());
+            let history = st.undo_stack.len();
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let tap = |app: &mut MotionApp, point| phone_gesture(&ctx, app, size, point, point);
+            let pick = |app: &mut MotionApp, label| {
+                let p = phone_label(&ctx, app, size, label);
+                tap(app, p);
+            };
+            pick(&mut app, "Brightness / Contrast");
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(
+                st.effect_detail.as_deref(),
+                Some("brightnesscontrast"),
+                "{size:?}"
+            );
+            assert!(st.selected().unwrap().effects.is_empty());
+            pick(&mut app, "Guide");
+            assert!(app.editor.as_ref().unwrap().effect_guide);
+            pick(&mut app, "Presets");
+            let pos = phone_label(&ctx, &mut app, size, "Brighten");
+            let right = if crate::mobile::stacked(size) {
+                size.x
+            } else {
+                size.x - 56.
+            };
+            tap(&mut app, egui::pos2(right - 24., pos.y));
+            let st = app.editor.as_ref().unwrap();
+            assert!(
+                st.project
+                    .metadata
+                    .contains_key("exoalign.editor.favoritePresets"),
+                "{size:?}"
+            );
+            assert_eq!(st.undo_stack.len(), history);
+            pick(&mut app, "Brighten");
+            let st = app.editor.as_mut().unwrap();
+            assert_eq!(st.tab, InspectorTab::Effects);
+            assert_eq!(
+                st.selected().unwrap().effects[0].parameters["brightness"],
+                0.25
+            );
+            assert_eq!(st.undo_stack.len(), history + 1);
+            st.undo();
+            assert!(st.selected().unwrap().effects.is_empty());
+        }
+    }
+
+    #[test]
+    fn fx_stage_swipe_rotates_pyramid_without_dragging_the_layer() {
+        for size in [Vec2::new(360., 716.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            let st = app.editor.as_mut().unwrap();
+            st.tab = InspectorTab::Effects;
+            assert!(inspector::add_catalog_effect(st, "pyramid"));
+            let pos = st.selected().unwrap().position;
+            let history = st.undo_stack.len();
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let center = phone_label(&ctx, &mut app, size, "Swipe to Adjust");
+            phone_gesture(&ctx, &mut app, size, center, center + Vec2::new(40., 20.));
+            let st = app.editor.as_mut().unwrap();
+            let layer = st.selected().unwrap();
+            assert_eq!(layer.position, pos);
+            let fx = &layer.effects[0];
+            assert!(fx.parameters["orientY"].as_f64().unwrap() > 1.);
+            assert!(fx.parameters["orientX"].as_f64().unwrap() < -1.);
+            assert_eq!(st.undo_stack.len(), history + 1);
+            st.undo();
+            assert_eq!(
+                st.selected().unwrap().effects[0].parameters["orientY"].as_f64(),
+                Some(0.)
+            );
+        }
+    }
+
+    #[test]
+    fn fx_stage_rulers_scroll_and_open_pyramid_sections() {
+        for section in ["Light Source", "Texture Mapping", "Ray Marching"] {
+            let size = Vec2::new(360., 716.);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            let st = app.editor.as_mut().unwrap();
+            st.tab = InspectorTab::Effects;
+            assert!(inspector::add_catalog_effect(st, "pyramid"));
+            let history = st.undo_stack.len();
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let from = egui::pos2(185., 590.);
+            phone_gesture(&ctx, &mut app, size, from, from - Vec2::Y * 460.);
+            for _ in 0..5 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let pos = phone_label(&ctx, &mut app, size, section);
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+            for _ in 0..16 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let required = match section {
+                "Light Source" => "Specularity",
+                "Texture Mapping" => "Mirror",
+                _ => "Precision",
+            };
+            let _ = phone_label(&ctx, &mut app, size, required);
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(st.undo_stack.len(), history);
+            assert_eq!(
+                st.selected().unwrap().effects[0].parameters["orientX"].as_f64(),
+                Some(0.)
+            );
+        }
+    }
+
+    fn editor() -> MotionApp {
+        let mut project = Project::new(
+            "check",
+            "Laptop check",
+            1920,
+            1080,
+            FrameRate {
+                numerator: 60,
+                denominator: 1,
+            },
+        );
+        project.duration_frames = 960;
+        let mut state = EditorState::new(project, None);
+        state.add_layer(
+            LayerKind::Shape,
+            "Circle",
+            "Circle",
+            Color32::from_rgb(140, 110, 199),
+        );
+        state.add_layer(
+            LayerKind::Shape,
+            "Rectangle",
+            "Rectangle",
+            Color32::from_rgb(76, 109, 156),
+        );
+        state.layers[0].end_sec = 12.0;
+        state.layers[1].position = [0.7, 0.6];
+        MotionApp {
+            editor: Some(state),
+            page: ProjectPage::Editor,
+            project_name: "Laptop check".into(),
+            ..Default::default()
+        }
+    }
+    fn render(
+        ctx: &egui::Context,
+        app: &mut MotionApp,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        render_size(ctx, app, Vec2::new(width, 800.0), events)
+    }
+    fn render_size(
+        ctx: &egui::Context,
+        app: &mut MotionApp,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.editor_ui(ui, ctx, 0.016),
+        );
+        let mut labels = Vec::new();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(t) = &shape.shape {
+                let bounds = egui::Rect::from_min_size(t.pos, t.galley.size());
+                if bounds.intersects(shape.clip_rect) {
+                    labels.push((t.galley.text().to_owned(), bounds));
+                }
+            }
+        }
+        let meshes = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        output.drop_without_applying_deltas();
+        assert!(meshes.iter().all(|m| match &m.primitive {
+            egui::epaint::Primitive::Mesh(mesh) =>
+                mesh.is_valid() && mesh.vertices.iter().all(|v| v.pos.is_finite()),
+            _ => true,
+        }));
+        labels
+    }
+    #[test]
+    fn camera_guide_drag_moves_the_lens_and_leaves_artwork_alone() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(360., 716.);
+        let mut app = editor();
+        let st = app.editor.as_mut().unwrap();
+        st.add_layer(LayerKind::Camera, "Camera", "Camera", Color32::WHITE);
+        let history = st.undo_stack.len();
+        let shape = st.layers[1].position;
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let cross = egui::pos2(180., 216.);
+        phone_gesture(&ctx, &mut app, size, cross, cross + Vec2::X * 36.);
+        let st = app.editor.as_ref().unwrap();
+        assert!((st.layers[0].position[0] - 0.6).abs() < 0.001);
+        assert_eq!(st.layers[1].position, shape);
+        assert_eq!(st.undo_stack.len(), history + 1);
+    }
+
+    #[test]
+    fn preview_tools_on_phone_tablet_and_desktop() {
+        for (w, h) in [
+            (258., 574.),
+            (360., 716.),
+            (768., 1024.),
+            (1024., 768.),
+            (1280., 800.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let size = Vec2::new(w, h);
+            let mut app = editor();
+            let st = app.editor.as_mut().unwrap();
+            st.add_layer(LayerKind::Camera, "Camera", "Camera", Color32::WHITE);
+            st.show_grid = false;
+            let history = st.undo_stack.len();
+            let selected = st.selected_layer.clone();
+            let hint = |labels: &[(String, egui::Rect)]| {
+                labels
+                    .iter()
+                    .any(|(t, _)| t.contains("Active Camera View."))
+            };
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let stacked = crate::mobile::stacked(size);
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert_eq!(hint(&labels), stacked, "hint {size:?}");
+            if !stacked {
+                // Simulate rotating with the preview panel open. Only the
+                // existing left desktop rail may expose zoom controls.
+                app.editor.as_mut().unwrap().stage_tools = true;
+                let labels = render_size(&ctx, &mut app, size, vec![]);
+                let zoom: Vec<_> = labels.iter().filter(|(t, _)| t == "100%").collect();
+                assert!(!zoom.is_empty() && zoom.iter().any(|(_, r)| r.center().x < 50.));
+                assert!(!zoom
+                    .iter()
+                    .any(|(_, r)| r.center().x > w * 0.5 && r.center().x < w - 430.));
+                let plus = labels
+                    .iter()
+                    .find(|(t, r)| t == "+" && r.center().x < 50.)
+                    .unwrap()
+                    .1
+                    .center();
+                phone_gesture(&ctx, &mut app, size, plus, plus);
+                assert_eq!(
+                    app.editor.as_ref().unwrap().zoom_pct,
+                    110,
+                    "left zoom {size:?}"
+                );
+                continue;
+            }
+            let ruler = phone_label(&ctx, &mut app, size, "00:00:00");
+            let button = egui::pos2(w * 6.5 / 7., ruler.y - 45.);
+            let tap = |app: &mut MotionApp, point| phone_gesture(&ctx, app, size, point, point);
+            tap(&mut app, button);
+            assert!(app.editor.as_ref().unwrap().stage_tools, "panel {size:?}");
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(!hint(&labels));
+            let plus = labels
+                .iter()
+                .find(|(t, r)| t == "+" && r.center().x > w * 0.5)
+                .unwrap()
+                .1
+                .center();
+            tap(&mut app, plus);
+            assert_eq!(app.editor.as_ref().unwrap().zoom_pct, 110, "zoom {size:?}");
+            let icon = |index: f32| {
+                egui::pos2(
+                    plus.x,
+                    42. + (index + 0.5) * if w == 258. { 42. } else { 61. },
+                )
+            };
+            tap(&mut app, icon(0.));
+            assert_eq!(app.editor.as_ref().unwrap().zoom_pct, 100);
+            tap(&mut app, icon(1.));
+            assert!(app.editor.as_ref().unwrap().show_grid, "grid {size:?}");
+            tap(&mut app, icon(3.));
+            assert!(app.editor.as_ref().unwrap().camera_view, "camera {size:?}");
+            tap(&mut app, button);
+            let st = app.editor.as_ref().unwrap();
+            assert!(!st.stage_tools && st.camera_view && st.inspector_open);
+            assert_eq!(st.selected_layer, selected);
+            assert_eq!(st.undo_stack.len(), history);
+            tap(&mut app, button);
+            tap(&mut app, icon(2.));
+            assert!(
+                app.editor.as_ref().unwrap().is_multi(),
+                "layer stack {size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn phone_layer_actions_close_in_timeline_gaps_without_seeking() {
+        for (w, h) in [(258., 578.), (412., 924.), (768., 1024.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let size = Vec2::new(w, h);
+            let mut app = editor();
+            let st = app.editor.as_mut().unwrap();
+            let id = st.selected_layer.clone();
+            let history = st.undo_stack.len();
+            for right in [true, false] {
+                app.editor.as_mut().unwrap().select_layer(id.clone());
+                for _ in 0..3 {
+                    render_size(&ctx, &mut app, size, vec![]);
+                }
+                let clock = phone_label(&ctx, &mut app, size, "00:00:00");
+                let row = render_size(&ctx, &mut app, size, vec![])
+                    .into_iter()
+                    .find(|(s, r)| s == "Rectangle 1" && r.center().y > clock.y)
+                    .unwrap()
+                    .1
+                    .center();
+                let pos = if right {
+                    egui::pos2(w * 0.8, clock.y - 6.)
+                } else {
+                    egui::pos2((w * 0.18).max(68.), row.y - 9.)
+                };
+                phone_gesture(&ctx, &mut app, size, pos, pos);
+                let st = app.editor.as_ref().unwrap();
+                assert_eq!(st.inspector_open, w > 600., "{size:?} {pos:?}");
+                assert_eq!(st.undo_stack.len(), history);
+                if w <= 600. {
+                    assert_eq!(st.playhead_sec, 0.);
+                    assert!(st.selected_layer.is_none());
+                }
+                app.editor.as_mut().unwrap().seek(0.);
+            }
+        }
+    }
+
+    #[test]
+    fn phone_layer_actions_keep_ruler_drags_and_tick_taps() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(412., 924.);
+        let mut app = editor();
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let clock = phone_label(&ctx, &mut app, size, "00:00:00");
+        let gap = egui::pos2(330., clock.y - 6.);
+        phone_gesture(&ctx, &mut app, size, gap, gap - Vec2::X * 60.);
+        let st = app.editor.as_ref().unwrap();
+        let t = st.playhead_sec;
+        assert!(t > 0. && st.inspector_open);
+        let tick = egui::pos2(330., clock.y - 22.);
+        phone_gesture(&ctx, &mut app, size, tick, tick);
+        let st = app.editor.as_ref().unwrap();
+        assert!(st.playhead_sec > t && st.inspector_open);
+    }
+
+    #[test]
+    fn phone_transform_background_taps_close_only_on_phones() {
+        for (w, h) in [(258., 578.), (412., 924.), (768., 1024.)] {
+            let size = Vec2::new(w, h);
+            let tablet = w > 600.;
+            let targets = if w < 300. { 3 } else { 4 };
+            for target in 0..targets {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let mut app = editor();
+                let state = app.editor.as_mut().unwrap();
+                state.layers.clear();
+                state.add_layer(LayerKind::Null, "Null", "Null", Color32::WHITE);
+                let history = state.undo_stack.len();
+                state.tab = InspectorTab::Transform;
+                for _ in 0..3 {
+                    render_size(&ctx, &mut app, size, vec![]);
+                }
+                let row = phone_label(&ctx, &mut app, size, "Null 1");
+                let pos = match target {
+                    0 => egui::pos2(w * 0.65, 64.),
+                    1 => egui::pos2(w * 0.4, row.y - if w < 300. { 102. } else { 130. }),
+                    2 => egui::pos2(w * 0.26, row.y),
+                    _ => egui::pos2(w * 0.26, row.y - 20.),
+                };
+                phone_gesture(&ctx, &mut app, size, pos, pos);
+                let labels = render_size(&ctx, &mut app, size, vec![]);
+                let state = app.editor.as_ref().unwrap();
+                assert_eq!(state.inspector_open, tablet, "{size:?} tap {pos:?}");
+                assert_eq!(state.selected_layer.is_some(), tablet);
+                assert_eq!(
+                    labels.iter().any(|(s, _)| s == "Swipe here to move layer"),
+                    tablet
+                );
+                assert_eq!(state.undo_stack.len(), history);
+                assert_eq!(state.playhead_sec, 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn phone_transform_background_leaves_controls_and_swipes_alone() {
+        let size = Vec2::new(412., 924.);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        app.editor.as_mut().unwrap().tab = InspectorTab::Transform;
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let pad = phone_label(&ctx, &mut app, size, "Swipe here to move layer");
+        let ruler = phone_label(&ctx, &mut app, size, "00:00:00");
+        let scrub = egui::pos2(ruler.x + 40., ruler.y);
+        phone_gesture(&ctx, &mut app, size, scrub, scrub);
+        let st = app.editor.as_ref().unwrap();
+        assert!(st.inspector_open && st.playhead_sec > 0.);
+        let margin = egui::pos2(160., 78.);
+        let fit = egui::pos2(23., 65.);
+        for (a, b) in [
+            (margin, margin + Vec2::X * 60.),
+            (pad, pad + Vec2::X * 35.),
+            (fit, fit),
+        ] {
+            phone_gesture(&ctx, &mut app, size, a, b);
+            let st = app.editor.as_ref().unwrap();
+            assert!(st.inspector_open);
+            assert_eq!(st.tab, InspectorTab::Transform);
+        }
+        let st = app.editor.as_ref().unwrap();
+        assert!(st.stage_tools);
+        assert_ne!(st.layers[0].position, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn portrait_transform_keeps_playback_and_selected_track_above_the_pad() {
+        for (w, h) in [
+            (258., 580.),
+            (320., 640.),
+            (390., 844.),
+            (768., 1024.),
+            (1024., 768.),
+            (1440., 900.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let size = Vec2::new(w, h);
+            render_size(&ctx, &mut app, size, vec![]);
+            let state = app.editor.as_mut().unwrap();
+            state.tab = InspectorTab::Transform;
+            let time = state.timecode();
+            let selected = state.selected().unwrap().name.clone();
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            let find = |text: &str| {
+                labels
+                    .iter()
+                    .find(|(s, _)| s == text)
+                    .unwrap_or_else(|| panic!("{size:?} {text} in {labels:?}"))
+                    .1
+            };
+            let pad = find("Swipe here to move layer");
+            if h > w {
+                let clock = find(&time);
+                assert!((clock.center().x - w / 2.).abs() < 2.);
+                let track = find(&selected);
+                assert!(clock.bottom() <= track.top() && track.bottom() < pad.top());
+                assert!(pad.left() > 0. && pad.right() < w && pad.bottom() < h);
+                assert!(!labels.iter().any(|(s, _)| s == "Done"));
+            } else {
+                assert!(pad.center().x > w - 365.);
+            }
+        }
+    }
+
+    #[test]
+    fn last_track_stays_visible_when_rotating_back_to_a_small_phone() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.project.width = state.project.height;
+        for _ in 0..17 {
+            state.add_layer(LayerKind::Shape, "Foreground", "Circle", Color32::WHITE);
+        }
+        let bottom = state.layers.last_mut().unwrap();
+        bottom.name = "Background".into();
+        let id = bottom.id.clone();
+        state.select_layer(Some(id));
+        for (w, h) in [
+            (390., 844.),
+            (360., 740.),
+            (667., 375.),
+            (1024., 768.),
+            (1440., 900.),
+            (768., 1024.),
+            (320., 640.),
+            (258., 580.),
+        ] {
+            let size = Vec2::new(w, h);
+            render_size(&ctx, &mut app, size, vec![]);
+            app.editor.as_mut().unwrap().tab = InspectorTab::Transform;
+            for _ in 0..2 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(
+                labels.iter().any(|(text, _)| text == "Background"),
+                "{size:?} {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn phone_effect_search_and_back_keep_the_selected_layer() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(320., 640.);
+        render_size(&ctx, &mut app, size, vec![]);
+        let state = app.editor.as_mut().unwrap();
+        let selected = state.selected_layer.clone();
+        state.tab = InspectorTab::Browser;
+        state.effect_search = "chroma key".into();
+        render_size(&ctx, &mut app, size, vec![]);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(labels.iter().any(|(s, _)| s == "RESULTS (2)"), "{labels:?}");
+        assert!(labels.iter().any(|(s, _)| s == "Chroma Key"));
+        for tab in [InspectorTab::Effects, InspectorTab::LayerActions] {
+            let pos = egui::pos2(21., 21.);
+            for pressed in [true, false] {
+                render_size(
+                    &ctx,
+                    &mut app,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            render_size(&ctx, &mut app, size, vec![]);
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(state.selected_layer, selected);
+            assert_eq!(state.tab, tab);
+        }
+    }
+
+    #[test]
+    fn phone_curve_drag_changes_one_segment_and_undo_restores_it() {
+        use crate::animation::Curve;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(360., 740.);
+        render_size(&ctx, &mut app, size, vec![]);
+        let state = app.editor.as_mut().unwrap();
+        for t in [0., 1., 2.] {
+            state.seek(t);
+            inspector::keyframe(state);
+        }
+        let initial = Curve::Cubic([0.45, 0., 0.55, 1.]);
+        state.selected_mut().unwrap().transform_keyframes[0].curve = Some(initial);
+        state.seek(0.4);
+        state.transform_curve_open = true;
+        let history = state.undo_stack.len();
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let start = egui::pos2(166., 715.);
+        let end = egui::pos2(116., 643.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for i in 1..=4 {
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::PointerMoved(start.lerp(end, i as f32 / 4.))],
+            );
+        }
+        render_size(&ctx, &mut app, size, vec![button(end, false)]);
+        let state = app.editor.as_mut().unwrap();
+        let keys = &state.selected().unwrap().transform_keyframes;
+        assert!(matches!(keys[0].curve,Some(Curve::Cubic([x,y,_,_])) if x<0.32 && y>0.35));
+        assert_eq!(keys[1].curve, None);
+        assert_eq!(state.undo_stack.len(), history + 1);
+        state.undo();
+        assert_eq!(
+            state.selected().unwrap().transform_keyframes[0].curve,
+            Some(initial)
+        );
+    }
+
+    #[test]
+    fn dedicated_position_does_not_overwrite_combined_key() {
+        use crate::animation::Channel;
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.layers[0].position = [0.3, 0.4];
+        inspector::keyframe(s);
+        s.transform_channel = Channel::X;
+        inspector::keyframe(s);
+        s.layers[0].position = [0.75, 0.25];
+        s.layers[0].update_pose_keys(0., 0.01);
+        s.seek(0.);
+        assert_eq!(s.layers[0].position, [0.75, 0.25]);
+        inspector::keyframe(s);
+        s.seek(0.);
+        assert_eq!(s.layers[0].position, [0.3, 0.25]);
+        s.add_layer(LayerKind::Null, "Null", "Null", Color32::WHITE);
+        assert_eq!(s.transform_channel, Channel::All);
+    }
+
+    #[test]
+    fn phone_add_object_and_create_parent_by_touch() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(360., 740.);
+        let tap = |app: &mut MotionApp, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                render_size(
+                    &ctx,
+                    app,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            render_size(&ctx, app, size, vec![]);
+        };
+        let find = |app: &mut MotionApp, name: &str| {
+            let labels = render_size(&ctx, app, size, vec![]);
+            labels
+                .iter()
+                .find(|(text, _)| text == name)
+                .unwrap_or_else(|| panic!("missing {name} in {labels:?}"))
+                .1
+                .center()
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, egui::pos2(21., 21.));
+        assert!(!app.editor.as_ref().unwrap().inspector_open);
+        tap(&mut app, egui::pos2(324., 704.));
+        let object = find(&mut app, "Object");
+        tap(&mut app, object);
+        let null = find(&mut app, "Null");
+        tap(&mut app, null);
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(state.selected().unwrap().kind, LayerKind::Null);
+        assert_eq!(state.tab, InspectorTab::Transform);
+        tap(&mut app, egui::pos2(size.x - 22., 21.));
+        let new = find(&mut app, "+ New Null parent");
+        tap(&mut app, new);
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(state.layers.len(), 4);
+        assert_eq!(
+            state.layers[1].binding.as_ref().unwrap().parent_id.as_ref(),
+            state.selected_layer.as_ref()
+        );
+    }
+
+    fn click(ctx: &egui::Context, app: &mut MotionApp, pos: egui::Pos2) {
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(
+            ctx,
+            app,
+            1280.0,
+            vec![egui::Event::PointerMoved(pos), pointer(true)],
+        );
+        render(ctx, app, 1280.0, vec![pointer(false)]);
+        render(ctx, app, 1280.0, vec![]);
+    }
+    fn drag(ctx: &egui::Context, app: &mut MotionApp, start: egui::Pos2, end: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(
+            ctx,
+            app,
+            1280.,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for step in 1..=4 {
+            render(
+                ctx,
+                app,
+                1280.,
+                vec![egui::Event::PointerMoved(start.lerp(end, step as f32 / 4.))],
+            );
+        }
+        render(ctx, app, 1280., vec![button(end, false)]);
+    }
+
+    #[test]
+    fn drawing_history_uses_modifiers_at_key_press() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        render(&ctx, &mut app, 1280., vec![]);
+        click(&ctx, &mut app, egui::pos2(24., 78.));
+        drag(
+            &ctx,
+            &mut app,
+            egui::pos2(385., 208.),
+            egui::pos2(549., 323.),
+        );
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!(state.layers[0].kind, LayerKind::Drawing);
+        assert_eq!(state.layers[0].strokes.len(), 1);
+        let points = state.layers[0].strokes[0].points.clone();
+        // Include the original press, even when egui detects the drag later.
+        assert_eq!(points.len(), 5);
+        assert!((points[0][0] - 0.365).abs() < 0.01);
+        assert!((points[4][0] - 0.595).abs() < 0.01);
+        state.sync_project().unwrap();
+        state.dirty = false;
+
+        // The OS can deliver the entire shortcut before the next repaint.
+        let shortcut = |app: &mut MotionApp, key, modifiers| {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            render(
+                &ctx,
+                app,
+                1280.,
+                vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    event(true),
+                    event(false),
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                ],
+            );
+        };
+        let command = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        for (key, modifiers) in [
+            (egui::Key::Y, command),
+            (egui::Key::Z, command | egui::Modifiers::SHIFT),
+        ] {
+            shortcut(&mut app, egui::Key::Z, command);
+            let state = app.editor.as_mut().unwrap();
+            assert!(state.layers[0].strokes.is_empty());
+            assert!(state.dirty);
+            state.sync_project().unwrap();
+            assert_eq!(
+                state.project.metadata["exoalign.editor.layers"][0]["strokes"],
+                serde_json::json!([])
+            );
+            shortcut(&mut app, key, modifiers);
+            assert_eq!(
+                app.editor.as_ref().unwrap().layers[0].strokes[0].points,
+                points
+            );
+        }
+    }
+
+    #[test]
+    fn camera_and_transport_edits_survive_reopening() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        render(&ctx, &mut app, 1280., vec![]);
+        render(&ctx, &mut app, 1280., vec![]);
+        for label in ["+ Add", "Object", "Camera"] {
+            let labels = render(&ctx, &mut app, 1280., vec![]);
+            let button = labels
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("Missing {label} in {labels:?}"))
+                .1
+                .center();
+            click(&ctx, &mut app, button);
+        }
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(state.tab, InspectorTab::Camera);
+        let original_fov = state.fov;
+        let history = state.undo_stack.len();
+        drag(
+            &ctx,
+            &mut app,
+            egui::pos2(1105., 106.),
+            egui::pos2(1145., 135.),
+        );
+        let state = app.editor.as_ref().unwrap();
+        let adjusted_fov = state.fov;
+        assert_ne!(adjusted_fov, original_fov);
+        assert_eq!(state.undo_stack.len(), history + 1);
+
+        // Scrub, mark, rewind, play a few frames, pause and mark again.
+        for (x, y) in [(748., 582.), (530., 551.), (405., 551.), (446., 551.)] {
+            click(&ctx, &mut app, egui::pos2(x, y));
+        }
+        assert!(app.editor.as_ref().unwrap().playing);
+        render(&ctx, &mut app, 1280., vec![]);
+        click(&ctx, &mut app, egui::pos2(446., 551.));
+        click(&ctx, &mut app, egui::pos2(530., 551.));
+        let state = app.editor.as_mut().unwrap();
+        assert!(!state.playing);
+        state.sync_project().unwrap();
+        let reopened = EditorState::new(state.project.clone(), None);
+        assert_eq!(reopened.layers[0].kind, LayerKind::Camera);
+        assert_eq!(reopened.fov, adjusted_fov);
+        assert_eq!(reopened.markers.len(), 2);
+        assert!(reopened.markers[0] > 0. && reopened.markers[0] < reopened.markers[1]);
+    }
+
+    #[test]
+    fn canvas_and_clip_drags_are_single_undo_steps() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        render(&ctx, &mut app, 1280., vec![]);
+        let labels = render(&ctx, &mut app, 1280., vec![]);
+        let add = labels
+            .iter()
+            .find(|(s, _)| s == "+ Add")
+            .unwrap()
+            .1
+            .center();
+        let center = egui::pos2((48. + add.x + 38.) / 2., 287.);
+        let state = app.editor.as_ref().unwrap();
+        let before = state.undo_stack.len();
+        let original = state.layers[0].position;
+        drag(&ctx, &mut app, center, center + egui::vec2(72., 3.));
+        let state = app.editor.as_mut().unwrap();
+        assert!(state.layers[0].position[0] > original[0]);
+        assert_eq!(state.layers[0].position[1], 0.5);
+        assert_eq!(state.undo_stack.len(), before + 1);
+        assert!(state.viewport_drag.is_none());
+        state.undo();
+        assert_eq!(state.layers[0].position, original);
+        let labels = render(&ctx, &mut app, 1280., vec![]);
+        let clip = labels
+            .iter()
+            .find(|(s, r)| s == "Rectangle 1" && r.center().y > 560.)
+            .unwrap()
+            .1
+            .center();
+        drag(&ctx, &mut app, clip, clip + egui::vec2(56., 0.));
+        let state = app.editor.as_mut().unwrap();
+        assert!(state.layers[0].start_sec > 0.);
+        assert!((state.layers[0].end_sec - state.layers[0].start_sec - 12.).abs() < 0.001);
+        assert!(state.timeline_drag_start.is_none());
+        assert_eq!(state.undo_stack.len(), before + 1);
+        state.undo();
+        assert_eq!(state.layers[0].start_sec, 0.);
+    }
+
+    #[test]
+    fn group_edit_routes_and_breadcrumb_preserve_history() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.selected_ids = state.layers.iter().map(|l| l.id.clone()).collect();
+        assert!(state.create_group_from_selection(state::GroupMode::Normal));
+        let group_id = state.layers[0].id.clone();
+        let history = state.undo_stack.len();
+        render(&ctx, &mut app, 1280., vec![]);
+        let click_label = |app: &mut MotionApp, label: &str| {
+            let labels = render(&ctx, app, 1280., vec![]);
+            let pos = labels
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("Missing {label} in {labels:?}"))
+                .1
+                .center();
+            click(&ctx, app, pos);
+        };
+        for route in ["Edit ›", "✎ Edit Group", "Edit\nGroup"] {
+            click_label(&mut app, route);
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(state.group_path, [group_id.clone()], "{route}");
+            assert_eq!(state.active_layers().len(), 2);
+            click_label(&mut app, "« Laptop check");
+            assert!(app.editor.as_ref().unwrap().group_path.is_empty());
+            click(&ctx, &mut app, egui::pos2(705., 609.));
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(state.selected_layer.as_ref(), Some(&group_id));
+            assert_eq!(state.undo_stack.len(), history);
+        }
+    }
+
+    #[test]
+    fn nested_mask_edit_targets_and_header_actions() {
+        use crate::state::GroupMode;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.layers[0].skew_x = 15.0;
+        state.selected_ids = state.layers.iter().map(|l| l.id.clone()).collect();
+        assert!(state.create_group_from_selection(GroupMode::Exclude));
+        state.add_layer(LayerKind::Shape, "Stencil", "Circle", Color32::WHITE);
+        state.selected_ids = state.layers.iter().map(|l| l.id.clone()).collect();
+        assert!(state.create_group_from_selection(GroupMode::Mask));
+        let before = state.undo_stack.len();
+        render(&ctx, &mut app, 1280.0, vec![]);
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        let edit = labels
+            .iter()
+            .find(|(s, _)| s == "Edit ›")
+            .unwrap()
+            .1
+            .center();
+        click(&ctx, &mut app, edit);
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(state.group_path.len(), 1);
+        assert_eq!(state.undo_stack.len(), before);
+        assert!(state.timeline_drag_start.is_none());
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        let edit = labels
+            .iter()
+            .find(|(s, _)| s == "Edit ›")
+            .unwrap()
+            .1
+            .center();
+        click(&ctx, &mut app, edit);
+        assert_eq!(app.editor.as_ref().unwrap().group_path.len(), 2);
+    }
+
+    #[test]
+    fn laptop_transport_and_inspector_clicks() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        render(&ctx, &mut app, 1280.0, vec![]);
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        let pos = |label: &str| {
+            labels
+                .iter()
+                .find(|(s, _)| s == label)
+                .unwrap_or_else(|| panic!("Missing {label} in {labels:?}"))
+                .1
+                .center()
+        };
+        let add = pos("+ Add");
+        assert!((add.y - 551.0).abs() < 3.0, "{labels:?}");
+        click(&ctx, &mut app, add - Vec2::new(48.0, 0.0));
+        assert!(app.editor.as_ref().unwrap().is_multi());
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        assert!(
+            labels.iter().any(|(s, _)| s == "1 layer selected"),
+            "{labels:?}"
+        );
+        let second = labels
+            .iter()
+            .find(|(s, _)| s == "Circle 1")
+            .unwrap()
+            .1
+            .center();
+        click(&ctx, &mut app, second);
+        assert_eq!(app.editor.as_ref().unwrap().selected_ids.len(), 2);
+        click(&ctx, &mut app, egui::pos2(79.0, 21.0));
+        assert!(!app.editor.as_ref().unwrap().is_multi());
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        let button = labels
+            .iter()
+            .find(|(s, _)| s == "+ Add")
+            .unwrap()
+            .1
+            .center();
+        click(&ctx, &mut app, button);
+        assert_eq!(app.editor.as_ref().unwrap().tab, InspectorTab::Add);
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        let draw = labels
+            .iter()
+            .find(|(s, _)| s == "Draw")
+            .unwrap_or_else(|| panic!("{labels:?}"))
+            .1
+            .center();
+        click(&ctx, &mut app, draw);
+        assert_eq!(app.editor.as_ref().unwrap().tab, InspectorTab::Drawing);
+    }
+    #[test]
+    fn inspector_tabs_render_in_both_themes_and_widths() {
+        for (width, light) in [(900., true), (1440., false)] {
+            let ctx = egui::Context::default();
+            if light {
+                theme::apply_light(&ctx)
+            } else {
+                theme::apply(&ctx)
+            }
+            let mut app = editor();
+            render(&ctx, &mut app, width, vec![]);
+            for tab in [
+                InspectorTab::LayerActions,
+                InspectorTab::Info,
+                InspectorTab::ColorFill,
+                InspectorTab::Blending,
+                InspectorTab::BorderShadow,
+                InspectorTab::EditShape,
+                InspectorTab::Speed,
+                InspectorTab::Audio,
+                InspectorTab::Transform,
+                InspectorTab::Camera,
+                InspectorTab::Effects,
+                InspectorTab::Browser,
+                InspectorTab::Presets,
+                InspectorTab::Add,
+                InspectorTab::Drawing,
+            ] {
+                for k in 0..4 {
+                    let state = app.editor.as_mut().unwrap();
+                    state.tab = tab;
+                    state.add_tab = [
+                        AddSubTab::Shape,
+                        AddSubTab::Object,
+                        AddSubTab::Audio,
+                        AddSubTab::Media,
+                    ][k];
+                    state.transform_subtab = [
+                        TransformSubTab::Position,
+                        TransformSubTab::Rotation,
+                        TransformSubTab::Scale,
+                        TransformSubTab::Skew,
+                    ][k];
+                    state.border_shadow_tab = [
+                        BorderShadowTab::Stroke,
+                        BorderShadowTab::Border,
+                        BorderShadowTab::Shadow,
+                    ][k % 3];
+                    state.selected_mut().unwrap().fill_mode = [
+                        FillMode::Solid,
+                        FillMode::Gradient,
+                        FillMode::Media,
+                        FillMode::None,
+                    ][k];
+                    let labels = render(&ctx, &mut app, width, vec![]);
+                    assert!(
+                        labels
+                            .iter()
+                            .any(|(_, r)| r.center().x > width - 310.0 && r.center().y < 42.0),
+                        "{tab:?} {labels:?}"
+                    );
+                }
+            }
+        }
     }
 }

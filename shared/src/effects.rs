@@ -6,6 +6,10 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+mod bundled_data {
+    include!(concat!(env!("OUT_DIR"), "/effect_catalog_data.rs"));
+}
+
 pub const CATEGORIES: &[(&str, &str)] = &[
     ("color", "Color & Light"),
     ("drawing", "Drawing & Edge"),
@@ -34,6 +38,7 @@ pub struct EffectParam {
     pub max: f32,
     pub step: f32,
     pub percent: bool,
+    pub hidden: bool,
     pub options: Vec<String>,
     pub pixels: bool,
     pub unit: String,
@@ -173,6 +178,7 @@ impl EffectParam {
             max,
             step,
             percent: bool_value(object.get("percent")),
+            hidden: bool_value(object.get("hidden")),
             options,
             pixels: bool_value(object.get("pixels")),
             unit: object
@@ -317,6 +323,28 @@ impl EffectDefinition {
         })
     }
 
+    pub fn validate_parameter(&self, id: &str, value: &Value) -> Result<(), EffectError> {
+        let param = self
+            .params
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| invalid(&self.key, &format!("unknown parameter {id}")))?;
+        let raw = self.raw["params"]
+            .as_array()
+            .and_then(|a| a.iter().find(|p| p["id"] == id))
+            .and_then(Value::as_object)
+            .ok_or_else(|| invalid(&self.key, "missing parameter metadata"))?;
+        validate_value(&self.key, id, &param.kind, value, raw)?;
+        if matches!(param.kind.as_str(), "float" | "angle")
+            && value
+                .as_f64()
+                .is_some_and(|n| !(param.min..=param.max).contains(&(n as f32)))
+        {
+            return Err(invalid(&self.key, &format!("{id} out of range")));
+        }
+        Ok(())
+    }
+
     pub fn available(&self) -> bool {
         self.status == "ok"
     }
@@ -358,6 +386,17 @@ pub struct EffectCatalog {
     pub errors: Vec<String>,
 }
 impl EffectCatalog {
+    pub fn bundled() -> Result<Self, EffectError> {
+        let mut catalog = Self::default();
+        for (key, text) in bundled_data::BUNDLED_EFFECTS {
+            let result = serde_json::from_str::<Value>(text)
+                .map_err(|error| EffectError::Json(error.to_string()))
+                .and_then(EffectDefinition::parse);
+            catalog.insert_result(key, result);
+        }
+        Ok(catalog)
+    }
+
     pub fn load(directory: &Path) -> Result<Self, EffectError> {
         let index_path = directory.join("index.json");
         let index_text = fs::read_to_string(&index_path)
@@ -378,22 +417,25 @@ impl EffectCatalog {
                         .map_err(|e| EffectError::Json(e.to_string()))
                 })
                 .and_then(EffectDefinition::parse);
-            match result {
-                Ok(definition) => {
-                    if catalog.by_key.contains_key(&definition.key) {
-                        catalog
-                            .errors
-                            .push(format!("duplicate effect key {}", definition.key));
-                    } else {
-                        let index = catalog.definitions.len();
-                        catalog.by_key.insert(definition.key.clone(), index);
-                        catalog.definitions.push(definition);
-                    }
-                }
-                Err(error) => catalog.errors.push(format!("{key}: {error}")),
-            }
+            catalog.insert_result(&key, result);
         }
         Ok(catalog)
+    }
+
+    fn insert_result(&mut self, key: &str, result: Result<EffectDefinition, EffectError>) {
+        match result {
+            Ok(definition) => {
+                if self.by_key.contains_key(&definition.key) {
+                    self.errors
+                        .push(format!("duplicate effect key {}", definition.key));
+                } else {
+                    let index = self.definitions.len();
+                    self.by_key.insert(definition.key.clone(), index);
+                    self.definitions.push(definition);
+                }
+            }
+            Err(error) => self.errors.push(format!("{key}: {error}")),
+        }
     }
     pub fn get(&self, key: &str) -> Option<&EffectDefinition> {
         self.by_key.get(key).and_then(|i| self.definitions.get(*i))
@@ -534,9 +576,9 @@ fn validate_value(
 mod tests {
     use super::*;
     #[test]
-    fn loads_all_bundled_effect_definitions() {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shared/assets/effects");
-        let catalog = EffectCatalog::load(&directory).unwrap();
+    fn bundled_catalog_matches_all_effect_definitions() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/effects");
+        let catalog = EffectCatalog::bundled().unwrap();
         assert!(
             catalog.definitions.len() > 200,
             "loaded {} effects; errors: {:?}",
@@ -549,5 +591,22 @@ mod tests {
             catalog.errors.iter().take(20).collect::<Vec<_>>()
         );
         assert!(catalog.get("brightnesscontrast").is_some());
+
+        let disk_catalog = EffectCatalog::load(&directory).unwrap();
+        assert_eq!(catalog.definitions.len(), disk_catalog.definitions.len());
+        assert_eq!(catalog.errors, disk_catalog.errors);
+    }
+
+    #[test]
+    fn older_effect_instances_default_to_full_strength() {
+        let effect: crate::project::Effect = serde_json::from_value(serde_json::json!({
+            "id": "effect-1",
+            "effect_type": "absent.brightnesscontrast",
+            "enabled": true,
+            "parameters": {},
+            "keyframes": {}
+        }))
+        .unwrap();
+        assert_eq!(effect.strength, 1.0);
     }
 }

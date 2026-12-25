@@ -44,6 +44,12 @@ pub fn save_project(path: &Path, project: &Project) -> Result<(), StorageError> 
     if bytes.len() as u64 > MAX_PROJECT_BYTES {
         return Err(StorageError::TooLarge);
     }
+    atomic_write(path, &bytes)
+}
+
+/// Commit a complete document with a same-directory rename. The caller
+/// supplies the format-specific validation and size limit.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -73,11 +79,12 @@ pub fn save_project(path: &Path, project: &Project) -> Result<(), StorageError> 
         }
     }
     let result = (|| -> io::Result<()> {
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp_path, path)?;
         // On Linux, syncing the containing directory makes the rename durable.
+        #[cfg(unix)]
         File::open(parent)?.sync_all()?;
         Ok(())
     })();

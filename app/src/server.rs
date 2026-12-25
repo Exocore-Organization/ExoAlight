@@ -1,7 +1,17 @@
 use exoalign_shared::effects::EffectDefinition;
 use exoalign_shared::project::{FrameRate, Project};
-use exoalign_shared::storage::{load_project, save_project};
+mod storage;
 use serde_json::{json, Value};
+use storage::{load_project, save_project};
+mod catalog;
+pub(crate) mod exports;
+mod library;
+mod live;
+
+pub(crate) use live::{generation as live_generation, watch_window};
+mod view;
+mod workspace;
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -12,68 +22,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
+pub(crate) use view::poll as poll_view;
 
 const DEFAULT_PORT: u16 = 20343;
 const MAX_BODY: usize = 64 * 1024 * 1024;
 const LAYERS_KEY: &str = "exoalign.editor.layers";
 const PLAYHEAD_KEY: &str = "exoalign.editor.playhead_frame";
-const WEB_INDEX: &str = r#"<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ExoAlight Motion Editor</title>
-    <style>
-      html,
-      body {
-        width: 100%;
-        height: 100%;
-        margin: 0;
-        overflow: hidden;
-      }
-
-      canvas {
-        display: block;
-        width: 100%;
-        height: 100%;
-      }
-
-      #startup-error {
-        position: fixed;
-        inset: 1rem;
-        overflow: auto;
-        color: #fff;
-        background: #241719;
-        padding: 1rem;
-        white-space: pre-wrap;
-      }
-    </style>
-  </head>
-  <body>
-    <canvas id="canvas"></canvas>
-    <pre id="startup-error" hidden></pre>
-    <script type="module">
-      import init, { WebHandle } from "./pkg/exoalign_app.js";
-
-      try {
-        const wasmUrl = new URL("./pkg/exoalign_app_bg.wasm", import.meta.url);
-        const wasmResponse = await fetch(wasmUrl, { cache: "no-store" });
-        if (!wasmResponse.ok) {
-          throw new Error(`Could not load the Rust editor module: ${wasmResponse.status}`);
-        }
-        await init({ module_or_path: wasmResponse });
-        const app = new WebHandle();
-        await app.start(document.getElementById("canvas"));
-        window.addEventListener("pagehide", () => app.destroy(), { once: true });
-      } catch (error) {
-        const message = document.getElementById("startup-error");
-        message.textContent = `Could not start the Rust editor: ${error}`;
-        message.hidden = false;
-      }
-    </script>
-  </body>
-</html>
-"#;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn root() -> PathBuf {
@@ -82,50 +36,27 @@ fn root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shared/assets"))
 }
 
-fn web_root() -> PathBuf {
-    env::var_os("EXOALIGHT_WEB_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../app/web"))
-}
-
 fn project_path() -> PathBuf {
     env::var_os("EXOALIGHT_PROJECT_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| env::temp_dir().join("exoalight-active-project.json"))
 }
 
-fn projects_dir() -> PathBuf {
-    env::var_os("EXOALIGHT_PROJECTS_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .map(|path| path.join("exoalight/projects"))
-        })
-        .or_else(|| {
-            env::var_os("HOME")
-                .or_else(|| env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .map(|path| path.join(".local/share/exoalight/projects"))
-        })
-        .unwrap_or_else(|| env::temp_dir().join("exoalight-projects"))
+pub(crate) fn projects_dir() -> PathBuf {
+    storage::projects_dir()
 }
 
 fn project_file_path(id: &str) -> Result<PathBuf, String> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err("invalid project id".into());
-    }
-    Ok(projects_dir().join(format!("{id}.exoalign")))
+    storage::document(&projects_dir(), id)
 }
 
 fn new_id(prefix: &str) -> String {
     format!(
-        "{prefix}-{}-{}",
+        "{prefix}-{}-{}-{}",
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
         std::process::id(),
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     )
@@ -137,7 +68,7 @@ pub(crate) fn active_project() -> Result<Project, String> {
         return load_project(&path).map_err(|error| error.to_string());
     }
     let mut project = Project::new(
-        new_id("project"),
+        new_id("empty"),
         "Untitled Project",
         1920,
         1080,
@@ -151,25 +82,129 @@ pub(crate) fn active_project() -> Result<Project, String> {
     Ok(project)
 }
 
+// A damaged active bridge must not hide unrelated XML files. Only a
+// user-initiated switch may replace it. Keep the bytes first for recovery.
+fn preserve_unreadable_session() -> Result<(), String> {
+    use exoalign_shared::storage::{load_project as load_json, StorageError};
+    let path = project_path();
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err("The shared session must be a regular file".into());
+    }
+    if path.extension().is_some_and(|ext| ext == "xml") {
+        return Err("Back up the damaged custom XML session before switching projects.".into());
+    }
+    match load_json(&path) {
+        Ok(_) => Ok(()),
+        Err(StorageError::Io(error)) => Err(error.to_string()),
+        Err(error) => {
+            let dir = projects_dir().join("Recovery");
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Err("Cannot open local recovery folder".into());
+            }
+            let copy = dir.join(format!("{}.json", new_id("session")));
+            let mut file = fs::File::create_new(&copy).map_err(|e| e.to_string())?;
+            let mut original = fs::File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut original, &mut file)
+                .and_then(|_| file.sync_all())
+                .map_err(|e| e.to_string())?;
+            eprintln!("Unreadable session saved at {}. {error}", copy.display());
+            Ok(())
+        }
+    }
+}
+
+fn preserve_session(draft: bool) -> Result<(), String> {
+    match library::preserve_previous(draft) {
+        Ok(()) => Ok(()),
+        Err(_) if active_project().is_err() => preserve_unreadable_session(),
+        Err(e) => Err(e),
+    }
+}
+
+// Serialize read/modify/write operations across MCP clients and
+// native editors that share the same library. The OS drops the lock on exit.
+// Do not hold it across network I/O or an idle /api/view request.
+fn session_lock() -> Result<fs::File, String> {
+    let dir = projects_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(storage::lock_path(&dir))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    storage::copy_previous_library()?;
+    Ok(lock)
+}
+
+pub(crate) fn snapshot(
+    load: impl FnOnce() -> Result<Project, String>,
+) -> Result<(Project, String), String> {
+    let _guard = session_lock()?;
+    Ok((load()?, live::document()))
+}
+
+pub(crate) fn manage_projects(args: &Value) -> Result<Value, String> {
+    let _guard = session_lock()?;
+    library::manage(args)
+}
+
+// A stale edit stays in the client until the user chooses to open a copy
+// or reload the newer shared version. Unversioned API clients remain valid.
+pub(crate) fn save_session(project: &Project, base: &str) -> Result<Option<String>, String> {
+    let _guard = session_lock()?;
+    if !base.is_empty() && base != live::document() {
+        return Ok(None);
+    }
+    store_project(project)?;
+    Ok(Some(live::document()))
+}
+
 pub(crate) fn store_project(project: &Project) -> Result<(), String> {
+    store_change(project, None)
+}
+
+fn store_change(project: &Project, layer: Option<&Value>) -> Result<(), String> {
     project
         .validate()
         .map_err(|error| format!("invalid project: {error:?}"))?;
-    let active_path = project_path();
-    let library_path = project_file_path(&project.id).ok();
-    if let Some(path) = library_path.filter(|path| path.is_file() && *path != active_path) {
-        save_project(&path, project).map_err(|error| error.to_string())?;
+    if library::trash_path(&project.id)?.is_file() {
+        return Err("This project is in Trash. Restore it before saving.".into());
     }
-    save_project(&active_path, project).map_err(|error| error.to_string())
+    let previous = live::before_save();
+    let active_path = project_path();
+    let library_path = project_file_path(&project.id)?;
+    // A client may still hold the draft flag after the first successful save.
+    // Once there is real content or a durable file, never hide this project.
+    let promoted = library::promote(project, library_path.is_file());
+    let project = promoted.as_ref().unwrap_or(project);
+    if library_path != active_path && (library_path.is_file() || promoted.is_some()) {
+        save_project(&library_path, project)?;
+    }
+    let patch = live::patch(project, layer);
+    save_project(&active_path, project)?;
+    live::changed(Some(project), patch, Some(&previous));
+    Ok(())
 }
 
 fn ensure_active_project_in_library() -> Result<Project, String> {
     let mut project = active_project()?;
+    if library::placeholder(&project) {
+        return Ok(project);
+    }
+    if library::trash_path(&project.id)?.is_file() {
+        return Err("Restore this project from Trash first.".into());
+    }
     let existing_path = project_file_path(&project.id);
     if let Ok(path) = &existing_path {
         if path.is_file() {
-            let existing = load_project(path).map_err(|error| error.to_string())?;
-            if existing.id == project.id {
+            if load_project(path).is_ok_and(|existing| existing.id == project.id) {
                 return Ok(project);
             }
         }
@@ -194,13 +229,27 @@ fn project_summary(project: &Project, path: &Path, active_id: &str, shared_sessi
         "height": project.height,
         "frame_rate": project.frame_rate,
         "updated": updated,
+        "duration_frames":project.duration_frames,
+        "bytes":fs::metadata(path).map(|m|m.len()).unwrap_or(0),
+        "cover":crate::app::cover(project),
+        "template":project.metadata.get("exoalign.library.template").and_then(Value::as_bool).unwrap_or(false),
+        "element":project.metadata.get("exoalign.library.element").and_then(Value::as_bool).unwrap_or(false),
         "active": project.id == active_id,
         "shared_session": shared_session
     })
 }
 
+pub(crate) fn ui_projects() -> Result<Value, String> {
+    let _guard = session_lock()?;
+    let mut list = list_projects()?;
+    // The library already includes all edits through this revision.
+    list["sync"] = live::update("")["sync"].take();
+    Ok(list)
+}
+
 pub(crate) fn list_projects() -> Result<Value, String> {
-    let active = active_project()?;
+    let active = active_project();
+    let active_id = active.as_ref().map(|p| p.id.as_str()).unwrap_or("");
     let directory = projects_dir();
     fs::create_dir_all(&directory).map_err(|error| {
         format!(
@@ -208,30 +257,14 @@ pub(crate) fn list_projects() -> Result<Value, String> {
             directory.display()
         )
     })?;
-    let mut projects = Vec::new();
-    for entry in fs::read_dir(&directory).map_err(|error| {
-        format!(
-            "cannot read project library {}: {error}",
-            directory.display()
-        )
-    })? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let file_type = entry.file_type().map_err(|error| error.to_string())?;
-        if !file_type.is_file()
-            || entry
-                .path()
-                .extension()
-                .and_then(|extension| extension.to_str())
-                != Some("exoalign")
+    let mut projects = storage::summaries(&directory, active_id)?;
+    if let Ok(active) = &active {
+        if !library::placeholder(active)
+            && !projects.iter().any(|entry| entry["id"] == active.id)
+            && !library::trash_path(&active.id)?.is_file()
         {
-            continue;
+            projects.push(project_summary(active, &project_path(), active_id, true));
         }
-        let project = load_project(&entry.path())
-            .map_err(|error| format!("{}: {error}", entry.path().display()))?;
-        projects.push(project_summary(&project, &entry.path(), &active.id, false));
-    }
-    if !projects.iter().any(|entry| entry["id"] == active.id) {
-        projects.push(project_summary(&active, &project_path(), &active.id, true));
     }
     projects.sort_by(|left, right| {
         right["updated"]
@@ -244,11 +277,18 @@ pub(crate) fn list_projects() -> Result<Value, String> {
                     .cmp(right["title"].as_str().unwrap_or_default())
             })
     });
-    Ok(json!({"active_project_id":active.id,"projects":projects}))
+    let mut result =
+        json!({"active_project_id":active_id,"projects":projects,"trash":library::list_trash()?});
+    if active.is_err() {
+        result["warning"] = json!("Cannot read the last session. Open a saved project to recover.");
+    }
+    Ok(result)
 }
 
 pub(crate) fn create_project(args: &Value) -> Result<Project, String> {
-    ensure_active_project_in_library()?;
+    let draft = args["draft"] == true;
+    let auto_size = args["auto_size"] == true;
+    let min_size = if auto_size { 1 } else { 64 };
     let title = args
         .get("title")
         .and_then(Value::as_str)
@@ -258,13 +298,15 @@ pub(crate) fn create_project(args: &Value) -> Result<Project, String> {
     let width = args
         .get("width")
         .and_then(Value::as_u64)
-        .filter(|width| (64..=8192).contains(width))
-        .ok_or("project width must be between 64 and 8192")? as u32;
+        .filter(|width| (min_size..=8192).contains(width))
+        .ok_or_else(|| format!("project width must be between {min_size} and 8192"))?
+        as u32;
     let height = args
         .get("height")
         .and_then(Value::as_u64)
-        .filter(|height| (64..=8192).contains(height))
-        .ok_or("project height must be between 64 and 8192")? as u32;
+        .filter(|height| (min_size..=8192).contains(height))
+        .ok_or_else(|| format!("project height must be between {min_size} and 8192"))?
+        as u32;
     let fps = args
         .get("fps")
         .and_then(Value::as_u64)
@@ -280,20 +322,47 @@ pub(crate) fn create_project(args: &Value) -> Result<Project, String> {
             denominator: 1,
         },
     );
+    if args["element"] == true {
+        project
+            .metadata
+            .insert("exoalign.library.element".into(), true.into());
+    }
+    if let Some(bg) = args.get("background") {
+        let color: [u8; 4] = serde_json::from_value(bg.clone())
+            .map_err(|_| "Project background needs four RGBA bytes")?;
+        project
+            .metadata
+            .insert("exoalign.background".into(), json!(color));
+    }
+    if auto_size {
+        project
+            .metadata
+            .insert("exoalign.auto_size".into(), true.into());
+    }
     project.duration_frames = u64::from(fps) * 16;
-    let path = project_file_path(&project.id)?;
-    save_project(&path, &project).map_err(|error| error.to_string())?;
+    if draft {
+        project.metadata.insert(library::DRAFT.into(), true.into());
+    }
+    preserve_session(draft)?;
+    if !draft {
+        save_project(&project_file_path(&project.id)?, &project)?;
+    }
     store_project(&project)?;
     Ok(project)
 }
 
 pub(crate) fn open_project_from_library(id: &str) -> Result<Project, String> {
-    ensure_active_project_in_library()?;
+    if let Ok(current) = active_project() {
+        if current.id == id && !library::trash_path(id)?.is_file() {
+            return Ok(current);
+        }
+    }
     let path = project_file_path(id)?;
     let project = load_project(&path).map_err(|error| format!("cannot open project: {error}"))?;
     if project.id != id {
         return Err("project library entry does not match its id".into());
     }
+    preserve_session(false)?;
     store_project(&project)?;
     Ok(project)
 }
@@ -302,29 +371,60 @@ pub(crate) fn import_project(mut project: Project) -> Result<Project, String> {
     project
         .validate()
         .map_err(|error| format!("invalid project: {error:?}"))?;
-    ensure_active_project_in_library()?;
+    let unpack = project.metadata.remove(crate::archive::UNPACK) == Some(Value::Bool(true));
+    if unpack || !library::blank(&project) {
+        project.metadata.remove(library::DRAFT);
+    }
+    preserve_session(library::placeholder(&project))?;
     project.id = new_id("project");
-    let path = project_file_path(&project.id)?;
-    save_project(&path, &project).map_err(|error| error.to_string())?;
+    if unpack {
+        storage::unpack(&project)?;
+    } else if !library::placeholder(&project) {
+        save_project(&project_file_path(&project.id)?, &project)?;
+    }
     store_project(&project)?;
     Ok(project)
 }
 
 fn tool_catalog() -> Value {
-    json!([
+    let mut list = json!([
         {"name":"assets_list","description":"List installed effect and font assets by category.","inputSchema":{"type":"object","properties":{"category":{"type":"string","enum":["effects","fonts"]},"query":{"type":"string"}},"required":["category"]}},
         {"name":"effect_inspect","description":"Read an installed effect definition by its relative JSON path.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"project_get","description":"Read the active ExoAlight project and its editor layers.","inputSchema":{"type":"object","properties":{}}},
         {"name":"project_set_title","description":"Set the active project title.","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},
         {"name":"layer_add","description":"Create a real editor layer at the current playhead.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
-        {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
+        {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
         {"name":"layer_delete","description":"Delete a layer from the active project.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_duplicate","description":"Duplicate a layer with a new ID.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_split","description":"Split a layer at the current playhead.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"frame":{"type":"integer"}},"required":["layer_id"]}},
         {"name":"timeline_set_playhead","description":"Set the active project playhead in frames.","inputSchema":{"type":"object","properties":{"frame":{"type":"integer","minimum":0}},"required":["frame"]}},
-        {"name":"layer_effect_add","description":"Add an enabled effect to a layer.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"effect_type":{"type":"string"},"parameters":{"type":"object"}},"required":["layer_id","effect_type"]}},
+        {"name":"layer_effect_add","description":"Apply catalog defaults or preset code. Reuses an existing instance of that effect on this layer.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"effect_type":{"type":"string"},"parameters":{"type":"object"},"preset":{"type":"string"},"keyframes":{"type":"object"}},"required":["layer_id","effect_type"]}},
         {"name":"layer_effect_remove","description":"Remove an effect from a layer.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"effect_id":{"type":"string"}},"required":["layer_id","effect_id"]}}
-    ])
+    ]);
+    for t in list.as_array_mut().unwrap() {
+        t["inputSchema"]["additionalProperties"] = false.into();
+    }
+    list.as_array_mut().unwrap().extend(catalog::extra());
+    list
+}
+
+fn guide(port: u16) -> String {
+    use std::fmt::Write;
+    let mut guide = include_str!("../../mcp/docs/guide.md").replace("{port}", &port.to_string());
+    let tools = tool_catalog();
+    let tools = tools.as_array().unwrap();
+    writeln!(guide, "\n## Tool reference ({} tools)\n", tools.len()).unwrap();
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        writeln!(
+            guide,
+            "### {name}\n\n{}\n\nInput schema\n```json\n{}\n```\n",
+            tool["description"].as_str().unwrap(),
+            tool["inputSchema"]
+        )
+        .unwrap();
+    }
+    guide
 }
 
 fn safe_asset_path(relative: &str) -> Option<PathBuf> {
@@ -418,11 +518,20 @@ fn layers_mut(project: &mut Project) -> Result<&mut Vec<Value>, String> {
         .ok_or_else(|| "project layer metadata is not an array".to_owned())
 }
 
-fn layer_index(layers: &[Value], id: &str) -> Result<usize, String> {
-    layers
-        .iter()
-        .position(|layer| layer.get("id").and_then(Value::as_str) == Some(id))
-        .ok_or_else(|| format!("layer not found: {id}"))
+fn layer_mut<'a>(layers: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
+    for layer in layers {
+        if layer["id"] == id {
+            return Some(layer);
+        }
+        if let Some(found) = layer
+            .get_mut("children")
+            .and_then(Value::as_array_mut)
+            .and_then(|children| layer_mut(children, id))
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn layer_create(args: &Value) -> Result<Value, String> {
@@ -467,7 +576,7 @@ fn layer_create(args: &Value) -> Result<Value, String> {
         .cloned()
         .unwrap_or_else(|| json!([0, 200, 150, 255]));
     let mut layer = json!({
-        "id": new_id("layer"), "name": name, "kind": kind, "visible": true,
+        "id": crate::state::unique_id("layer"), "name": name, "kind": kind, "is_group": kind=="group", "visible": true,
         "start_sec": start, "end_sec": duration.max(start + 1.0 / fps),
         "position": [0.5, 0.5], "scale": [0.32, 0.32], "rotation": 0.0,
         "opacity": 1.0, "opacity_keyframes": [], "opacity_easing": "linear",
@@ -578,10 +687,13 @@ fn layer_update(args: &Value) -> Result<Value, String> {
         return Err("properties cannot be empty".into());
     }
     let mut project = active_project()?;
+    let aspect = project.width as f32 / project.height.max(1) as f32;
     let result = {
         let layers = layers_mut(&mut project)?;
-        let index = layer_index(layers, id)?;
-        let layer = &mut layers[index];
+        let layer = layer_mut(layers, id).ok_or_else(|| format!("layer not found: {id}"))?;
+        let before = serde_json::from_value::<crate::state::Layer>(layer.clone())
+            .map_err(|e| e.to_string())?
+            .pose();
         for (key, value) in properties {
             let number_in = |range: std::ops::RangeInclusive<f64>| {
                 value
@@ -589,6 +701,27 @@ fn layer_update(args: &Value) -> Result<Value, String> {
                     .is_some_and(|number| number.is_finite() && range.contains(&number))
             };
             let valid = match key.as_str() {
+                "z" | "skew_x" | "skew_y" => number_in(-1000000.0..=1000000.0),
+                "aspect_lock" => value.is_boolean(),
+                "text_style" | "pivot" | "vector" | "strokes" | "speed_easing"
+                | "volume_easing" | "transform_easing" => true, // typed Layer decoding below
+                "transform_keyframes"
+                | "color_keyframes"
+                | "volume_keyframes"
+                | "speed_keyframes" => value.as_array().is_some_and(|a| {
+                    a.iter().all(|k| {
+                        k["time_sec"].as_f64().is_some_and(|t| t >= 0.)
+                            && match key.as_str() {
+                                "volume_keyframes" => k["value"]
+                                    .as_f64()
+                                    .is_some_and(|v| (0.0..=200.).contains(&v)),
+                                "speed_keyframes" => k["value"]
+                                    .as_f64()
+                                    .is_some_and(|v| (0.25..=4.).contains(&v)),
+                                _ => true,
+                            }
+                    })
+                }),
                 "name" | "shape" | "text" => value.is_string(),
                 "visible" | "stroke_enabled" | "border_added" | "border_enabled"
                 | "shadow_enabled" | "muted_audio" => value.is_boolean(),
@@ -699,10 +832,17 @@ fn layer_update(args: &Value) -> Result<Value, String> {
         if end <= start {
             return Err("end_sec must be greater than start_sec".into());
         }
+        let mut edited = serde_json::from_value::<crate::state::Layer>(layer.clone())
+            .map_err(|e| format!("invalid layer properties: {e}"))?;
+        if edited.pose() != before && (!edited.children.is_empty() || !edited.strokes.is_empty()) {
+            edited.transform_contents(before, aspect);
+            layer["children"] = json!(edited.children);
+            layer["strokes"] = json!(edited.strokes);
+        }
         layer.clone()
     };
     sync_media_layer(&mut project, id, &result);
-    store_project(&project)?;
+    store_change(&project, Some(&result))?;
     Ok(result)
 }
 
@@ -762,123 +902,24 @@ fn timeline_set_playhead(args: &Value) -> Result<Value, String> {
     Ok(json!({"frame":frame,"duration_frames":project.duration_frames}))
 }
 
-fn layer_delete(args: &Value) -> Result<Value, String> {
-    let id = args
-        .get("layer_id")
-        .and_then(Value::as_str)
-        .ok_or("layer_id is required")?;
-    let mut project = active_project()?;
-    let layers = layers_mut(&mut project)?;
-    let index = layer_index(layers, id)?;
-    let removed = layers.remove(index);
-    store_project(&project)?;
-    Ok(json!({"deleted":removed,"project_id":project.id}))
-}
-
-fn layer_duplicate(args: &Value) -> Result<Value, String> {
-    let id = args
-        .get("layer_id")
-        .and_then(Value::as_str)
-        .ok_or("layer_id is required")?;
-    let mut project = active_project()?;
-    let layers = layers_mut(&mut project)?;
-    let index = layer_index(layers, id)?;
-    let mut duplicate = layers[index].clone();
-    duplicate["id"] = json!(new_id("layer"));
-    let original_name = duplicate["name"].as_str().unwrap_or("Layer").to_owned();
-    duplicate["name"] = json!(format!("{original_name} copy"));
-    layers.insert(index + 1, duplicate.clone());
-    store_project(&project)?;
-    Ok(duplicate)
-}
-
-fn layer_split(args: &Value) -> Result<Value, String> {
-    let id = args
-        .get("layer_id")
-        .and_then(Value::as_str)
-        .ok_or("layer_id is required")?;
-    let mut project = active_project()?;
-    let fps = project.frame_rate.numerator as f64 / project.frame_rate.denominator as f64;
-    let frame = args
-        .get("frame")
-        .and_then(Value::as_u64)
-        .or_else(|| project.metadata.get(PLAYHEAD_KEY).and_then(Value::as_u64))
-        .unwrap_or(0);
-    let split = frame as f64 / fps;
-    let layers = layers_mut(&mut project)?;
-    let index = layer_index(layers, id)?;
-    let original = &mut layers[index];
-    let start = original["start_sec"]
-        .as_f64()
-        .ok_or("layer start_sec is invalid")?;
-    let end = original["end_sec"]
-        .as_f64()
-        .ok_or("layer end_sec is invalid")?;
-    if split <= start || split >= end {
-        return Err("split point must be inside the layer duration".into());
-    }
-    let mut right = original.clone();
-    right["id"] = json!(new_id("layer"));
-    right["name"] = json!(format!(
-        "{} 2",
-        original["name"].as_str().unwrap_or("Layer")
-    ));
-    right["start_sec"] = json!(split);
-    original["end_sec"] = json!(split);
-    layers.insert(index + 1, right.clone());
-    let result = json!({"left":layers[index],"right":right});
-    store_project(&project)?;
-    Ok(result)
-}
-
-fn layer_effect(args: &Value, add: bool) -> Result<Value, String> {
-    let id = args
-        .get("layer_id")
-        .and_then(Value::as_str)
-        .ok_or("layer_id is required")?;
-    let mut project = active_project()?;
-    let layers = layers_mut(&mut project)?;
-    let index = layer_index(layers, id)?;
-    let effects = layers[index]
-        .get_mut("effects")
-        .and_then(Value::as_array_mut)
-        .ok_or("layer effects are not an array")?;
-    if add {
-        let effect_type = args
-            .get("effect_type")
-            .and_then(Value::as_str)
-            .ok_or("effect_type is required")?;
-        if effect_type.trim().is_empty() {
-            return Err("effect_type cannot be empty".into());
-        }
-        let parameters = args
-            .get("parameters")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let effect = json!({
-            "id":new_id("effect"), "effect_type":effect_type, "enabled":true,
-            "parameters":parameters, "keyframes":BTreeMap::<String, Vec<Value>>::new()
-        });
-        effects.push(effect.clone());
-        store_project(&project)?;
-        Ok(effect)
-    } else {
-        let effect_id = args
-            .get("effect_id")
-            .and_then(Value::as_str)
-            .ok_or("effect_id is required")?;
-        let position = effects
-            .iter()
-            .position(|effect| effect.get("id").and_then(Value::as_str) == Some(effect_id))
-            .ok_or_else(|| format!("effect not found: {effect_id}"))?;
-        let removed = effects.remove(position);
-        store_project(&project)?;
-        Ok(removed)
-    }
-}
-
 fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+    static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(tool_catalog);
+    let schema = &TOOLS
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .ok_or_else(|| format!("unknown tool: {name}"))?["inputSchema"];
+    catalog::validate(schema, args, "arguments")?;
+    if matches!(name, "editor_view" | "home_navigate") && args.to_string().len() > 65536 {
+        return Err("UI request too large".into());
+    }
+    let _guard = match name {
+        "assets_list" | "effect_inspect" | "effect_list" | "effect_get" | "home_navigate"
+        | "project_get" | "editor_get" | "editor_view" | "layer_list" | "layer_get"
+        | "frame_preview" => None,
+        _ => Some(session_lock()?),
+    };
     match name {
         "assets_list" => list_assets(args),
         "effect_inspect" => inspect_effect(args),
@@ -899,34 +940,71 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         }
         "layer_add" => layer_create(args),
         "layer_update" => layer_update(args),
-        "layer_delete" => layer_delete(args),
-        "layer_duplicate" => layer_duplicate(args),
-        "layer_split" => layer_split(args),
         "timeline_set_playhead" => timeline_set_playhead(args),
-        "layer_effect_add" => layer_effect(args, true),
-        "layer_effect_remove" => layer_effect(args, false),
-        _ => Err(format!("unknown tool: {name}")),
+        _ => workspace::call(name, args),
     }
 }
 
-fn rpc(request: Value) -> Option<Value> {
+/// Use the same MCP operations and persistent project library without opening a socket.
+pub fn run_stdio() -> std::io::Result<()> {
+    use std::io::BufRead;
+    let port = configured_port()?;
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let count = (&mut input)
+            .take(MAX_BODY as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if count == 0 {
+            return Ok(());
+        }
+        if count > MAX_BODY {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "MCP request exceeds 64 MiB",
+            ));
+        }
+        let response = match serde_json::from_slice(&line) {
+            Ok(v) => rpc(v, port),
+            Err(_) => Some(
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+            ),
+        };
+        if let Some(reply) = response {
+            serde_json::to_writer(&mut output, &reply)?;
+            writeln!(output)?;
+            output.flush()?;
+        }
+    }
+}
+
+fn rpc(request: Value, port: u16) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    let params = &request["params"];
+    let docs_url = format!("http://localhost:{port}/mcp/docs");
     let result = match method {
         "initialize" => Some(
-            json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"exoalign-local","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion":"2025-03-26","instructions":"Read the guide via resources/list and resources/read, or GET /mcp/docs in the native app, for workflows, tool inputs, examples and preview limits. Start with home_get or editor_get before changing the shared project.","capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false}},"serverInfo":{"name":"exoalign-local","version":env!("CARGO_PKG_VERSION")}}),
         ),
         "notifications/initialized" | "notifications/cancelled" => None,
         "ping" => Some(json!({})),
+        "resources/list" => Some(
+            json!({"resources":[{"uri":docs_url,"name":"ExoAlight MCP guide","description":"Home, editing, effects, previews and all tool schemas","mimeType":"text/plain"}]}),
+        ),
+        "resources/templates/list" => Some(json!({"resourceTemplates":[]})),
+        "resources/read" if params["uri"] == docs_url => {
+            Some(json!({"contents":[{"uri":docs_url,"mimeType":"text/plain","text":guide(port)}]}))
+        }
+        "resources/read" => Some(json!({"__error":{"code":-32002,"message":"resource not found"}})),
         "tools/list" => Some(json!({"tools":tool_catalog()})),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let response = call_tool(name, &args);
+            let empty = json!({});
+            let args = params.get("arguments").unwrap_or(&empty);
+            let response = live::run(name, args);
             Some(match response {
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
@@ -946,7 +1024,7 @@ fn rpc(request: Value) -> Option<Value> {
 }
 
 fn respond(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     status: &str,
     content_type: &str,
     body: &[u8],
@@ -957,6 +1035,26 @@ fn respond(
         body.len()
     )?;
     stream.write_all(body)
+}
+
+fn project_response(
+    stream: &mut impl Write,
+    status: &str,
+    snapshot: (Project, String),
+) -> std::io::Result<()> {
+    let (project, tag) = snapshot;
+    match serde_json::to_vec(&project) {
+        Ok(body) => {
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nETag: \"{tag}\"\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
+            stream.write_all(&body)
+        }
+        Err(e) => respond(
+            stream,
+            "500 Internal Server Error",
+            "text/plain",
+            e.to_string().as_bytes(),
+        ),
+    }
 }
 
 fn valid_host(headers: &str, port: u16) -> bool {
@@ -985,52 +1083,30 @@ fn valid_origin(headers: &str, port: u16) -> bool {
         })
 }
 
-fn content_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|extension| extension.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
-        Some("wasm") => "application/wasm",
-        Some("json") => "application/json",
-        Some("css") => "text/css; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("woff2") => "font/woff2",
-        _ => "application/octet-stream",
-    }
-}
-
-fn static_file(route: &str) -> Result<(Vec<u8>, &'static str), String> {
-    if route == "/" {
-        return Ok((WEB_INDEX.as_bytes().to_vec(), "text/html; charset=utf-8"));
-    }
-    let relative = route.trim_start_matches('/');
-    let relative_path = Path::new(relative);
-    if relative_path
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err("invalid static path".into());
-    }
-    let root = web_root()
-        .canonicalize()
-        .map_err(|error| format!("web editor assets are unavailable: {error}"))?;
-    let path = root.join(relative_path);
-    let canonical = path
-        .canonicalize()
-        .map_err(|_| "static asset not found".to_owned())?;
-    if !canonical.starts_with(&root) || !canonical.is_file() {
-        return Err("static asset not found".into());
-    }
-    let mime = content_type(&canonical);
-    fs::read(canonical)
-        .map(|bytes| (bytes, mime))
-        .map_err(|error| format!("cannot read static asset: {error}"))
-}
-
-fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
+fn handle(stream: TcpStream, port: u16, waiting: &mut live::Waiters) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+    serve_request(stream, port, |s, generation| {
+        s.set_nonblocking(true)?;
+        waiting.hold(s, generation)
+    })
+}
+
+#[cfg(test)]
+fn serve_http(stream: impl Read + Write, port: u16) -> std::io::Result<()> {
+    serve_request(stream, port, |mut s, _| {
+        respond(&mut s, "200 OK", "application/json", b"null")
+    })
+}
+
+fn serve_request<S: Read + Write>(
+    mut stream: S,
+    port: u16,
+    hold: impl FnOnce(S, u64) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut request = Vec::new();
     let mut chunk = [0u8; 8192];
+    let mut expected = None;
     loop {
         let n = match stream.read(&mut chunk) {
             Ok(n) => n,
@@ -1053,8 +1129,11 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
             break;
         }
         request.extend_from_slice(&chunk[..n]);
-        if request.len() > MAX_BODY + 16 * 1024 {
-            break;
+        if let Some(total) = expected {
+            if request.len() >= total {
+                break;
+            }
+            continue;
         }
         if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
             let headers = String::from_utf8_lossy(&request[..header_end]);
@@ -1066,12 +1145,33 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                         .and_then(|v| v.trim().parse::<usize>().ok())
                 })
                 .unwrap_or(0);
-            if length > MAX_BODY {
+            if header_end > 16 * 1024
+                || length > MAX_BODY
+                || (length > 65536
+                    && headers
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|s| s.split('?').next() == Some("/api/view")))
+            {
+                return respond(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "text/plain",
+                    b"invalid or oversized request",
+                );
+            }
+            let total = header_end + 4 + length;
+            if request.len() >= total {
                 break;
             }
-            if request.len() >= header_end + 4 + length {
-                break;
-            }
+            expected = Some(total);
+        } else if request.len() > 16 * 1024 {
+            return respond(
+                &mut stream,
+                "413 Payload Too Large",
+                "text/plain",
+                b"request headers too large",
+            );
         }
     }
     let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
@@ -1126,7 +1226,19 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
     }
     let body = &request[body_start..body_start + length];
     match (method, route) {
-        ("GET", "/api/projects") => match list_projects() {
+        (_, "/api/storage" | "/api/elements")=>exports::request(&mut stream,method,route,body),
+        _ if route.starts_with("/api/exports/") =>exports::request(&mut stream,method,route,body),
+        ("POST","/api/view") => {
+            let generation=live::generation();
+            let report=serde_json::from_slice::<Value>(body);
+            let wait=report.as_ref().is_ok_and(|r|r["wait"]==true && r["sync"].is_string());
+            match report.map_err(|e|e.to_string()).and_then(poll_view) {
+                Ok(Value::Null) if wait => hold(stream,generation),
+                Ok(reply)=>respond(&mut stream,"200 OK","application/json",reply.to_string().as_bytes()),
+                Err(e)=>respond(&mut stream,"400 Bad Request","application/json",json!({"error":e}).to_string().as_bytes())
+            }
+        },
+        ("GET", "/api/projects") => match ui_projects() {
             Ok(projects) => respond(
                 &mut stream,
                 "200 OK",
@@ -1152,16 +1264,8 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                     )
                 }
             };
-            match create_project(&args) {
-                Ok(project) => match serde_json::to_vec(&project) {
-                    Ok(body) => respond(&mut stream, "201 Created", "application/json", &body),
-                    Err(error) => respond(
-                        &mut stream,
-                        "500 Internal Server Error",
-                        "text/plain; charset=utf-8",
-                        error.to_string().as_bytes(),
-                    ),
-                },
+            match snapshot(|| create_project(&args)) {
+                Ok(project) => project_response(&mut stream, "201 Created", project),
                 Err(error) => respond(
                     &mut stream,
                     "400 Bad Request",
@@ -1190,16 +1294,8 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                     b"project id is required",
                 );
             };
-            match open_project_from_library(id) {
-                Ok(project) => match serde_json::to_vec(&project) {
-                    Ok(body) => respond(&mut stream, "200 OK", "application/json", &body),
-                    Err(error) => respond(
-                        &mut stream,
-                        "500 Internal Server Error",
-                        "text/plain; charset=utf-8",
-                        error.to_string().as_bytes(),
-                    ),
-                },
+            match snapshot(|| open_project_from_library(id)) {
+                Ok(project) => project_response(&mut stream, "200 OK", project),
                 Err(error) => respond(
                     &mut stream,
                     "400 Bad Request",
@@ -1220,16 +1316,8 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                     )
                 }
             };
-            match import_project(project) {
-                Ok(project) => match serde_json::to_vec(&project) {
-                    Ok(body) => respond(&mut stream, "201 Created", "application/json", &body),
-                    Err(error) => respond(
-                        &mut stream,
-                        "500 Internal Server Error",
-                        "text/plain; charset=utf-8",
-                        error.to_string().as_bytes(),
-                    ),
-                },
+            match snapshot(|| import_project(project)) {
+                Ok(project) => project_response(&mut stream, "201 Created", project),
                 Err(error) => respond(
                     &mut stream,
                     "400 Bad Request",
@@ -1238,16 +1326,8 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                 ),
             }
         }
-        ("GET", "/api/project") => match active_project() {
-            Ok(project) => match serde_json::to_vec(&project) {
-                Ok(body) => respond(&mut stream, "200 OK", "application/json", &body),
-                Err(error) => respond(
-                    &mut stream,
-                    "500 Internal Server Error",
-                    "text/plain; charset=utf-8",
-                    error.to_string().as_bytes(),
-                ),
-            },
+        ("GET", "/api/project") => match snapshot(active_project) {
+            Ok(project) => project_response(&mut stream, "200 OK", project),
             Err(error) => respond(
                 &mut stream,
                 "500 Internal Server Error",
@@ -1256,19 +1336,16 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
             ),
         },
         ("PUT", "/api/project") => match serde_json::from_slice::<Project>(body) {
-            Ok(project) => match store_project(&project) {
-                Ok(()) => respond(
-                    &mut stream,
-                    "200 OK",
-                    "application/json",
-                    br#"{"saved":true}"#,
-                ),
-                Err(error) => respond(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain; charset=utf-8",
-                    error.as_bytes(),
-                ),
+            Ok(project) => {
+                let base = headers.lines().find_map(|line| {
+                    let (key,value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("if-match").then(|| value.trim().trim_matches('"'))
+                }).unwrap_or("");
+                match save_session(&project,base) {
+                    Ok(Some(document)) => respond(&mut stream,"200 OK","application/json",json!({"saved":true,"document":document}).to_string().as_bytes()),
+                    Ok(None) => respond(&mut stream,"412 Precondition Failed","text/plain",b"Shared project changed"),
+                    Err(error) => respond(&mut stream,"400 Bad Request","text/plain; charset=utf-8",error.as_bytes()),
+                }
             },
             Err(error) => respond(
                 &mut stream,
@@ -1292,8 +1369,14 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                 }
             };
             let name = request.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = request.get("arguments").unwrap_or(&Value::Null);
-            match call_tool(name, args) {
+            let empty=json!({});
+            let args = request.get("arguments").unwrap_or(&empty);
+            let result = if request["source"] == "ui" {
+                call_tool(name,args)
+            } else {
+                live::run(name,args)
+            };
+            match result {
                 Ok(result) => respond(
                     &mut stream,
                     "200 OK",
@@ -1312,9 +1395,12 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
             &mut stream,
             "200 OK",
             "application/json",
-            br#"{"name":"ExoAlight local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","tools":"/mcp/tools"}"#,
+            br#"{"name":"ExoAlight local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","tools":"/mcp/tools","docs":"/mcp/docs"}"#,
         ),
-        ("GET", "/mcp/tools") => respond(
+        ("GET", "/mcp/docs") | ("GET", "/mcp/docs/") => respond(
+            &mut stream, "200 OK", "text/plain; charset=utf-8", guide(port).as_bytes(),
+        ),
+        ("GET", "/mcp/tools") | ("GET", "/mcp/tools/") => respond(
             &mut stream,
             "200 OK",
             "application/json",
@@ -1323,7 +1409,7 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
         ("POST", "/mcp") | ("POST", "/mcp/") => {
             let parsed = serde_json::from_slice::<Value>(body);
             let response = match parsed {
-                Ok(request) => rpc(request),
+                Ok(request) => rpc(request,port),
                 Err(error) => Some(json!({
                     "jsonrpc":"2.0", "id":null,
                     "error":{"code":-32700,"message":format!("invalid JSON: {error}")}
@@ -1340,15 +1426,12 @@ fn handle(mut stream: TcpStream, port: u16) -> std::io::Result<()> {
                 respond(&mut stream, "202 Accepted", "application/json", b"")
             }
         }
-        ("GET", _) => match static_file(route) {
-            Ok((bytes, mime)) => respond(&mut stream, "200 OK", mime, &bytes),
-            Err(error) => respond(
-                &mut stream,
-                "404 Not Found",
-                "text/plain; charset=utf-8",
-                error.as_bytes(),
-            ),
-        },
+        ("GET", _) => respond(
+            &mut stream,
+            "404 Not Found",
+            "application/json",
+            br#"{"error":"Unknown endpoint","docs":"/mcp/docs"}"#,
+        ),
         _ => respond(
             &mut stream,
             "405 Method Not Allowed",
@@ -1390,13 +1473,15 @@ fn bind_local_listener(port: u16) -> std::io::Result<TcpListener> {
     Ok(listener)
 }
 
-fn serve(listener: TcpListener, port: u16, shutdown: Option<&AtomicBool>) -> std::io::Result<()> {
+fn serve(listener: TcpListener, port: u16, shutdown: &AtomicBool) -> std::io::Result<()> {
     let address = listener.local_addr()?;
-    eprintln!("ExoAlight Web + MCP listening on http://{address}/");
-    while !shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+    eprintln!("ExoAlight MCP listening on http://{address}/mcp");
+    let mut waiting = live::Waiters::default();
+    while !shutdown.load(Ordering::Acquire) {
+        waiting.flush();
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(error) = handle(stream, port) {
+                if let Err(error) = handle(stream, port, &mut waiting) {
                     eprintln!("request failed: {error}");
                 }
             }
@@ -1421,8 +1506,8 @@ impl EmbeddedServer {
         let shutdown = Arc::new(AtomicBool::new(false));
         let server_shutdown = Arc::clone(&shutdown);
         let thread = thread::Builder::new()
-            .name("exoalight-web-server".to_owned())
-            .spawn(move || serve(listener, port, Some(&server_shutdown)))?;
+            .name("exoalight-mcp".to_owned())
+            .spawn(move || serve(listener, port, &server_shutdown))?;
         Ok(Self {
             shutdown,
             thread: Some(thread),
@@ -1436,8 +1521,8 @@ impl Drop for EmbeddedServer {
         if let Some(thread) = self.thread.take() {
             match thread.join() {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => eprintln!("Web/MCP server stopped with an error: {error}"),
-                Err(_) => eprintln!("Web/MCP server thread panicked during shutdown"),
+                Ok(Err(error)) => eprintln!("MCP listener stopped with an error: {error}"),
+                Err(_) => eprintln!("MCP listener thread panicked during shutdown"),
             }
         }
     }
@@ -1482,17 +1567,15 @@ fn start_for_native_at(port: u16) -> std::io::Result<(u16, Option<EmbeddedServer
         Err(error)
             if error.kind() == std::io::ErrorKind::AddrInUse && is_exoalight_server(port) =>
         {
-            eprintln!("Reusing the existing ExoAlight server on 127.0.0.1:{port}.");
+            eprintln!("Reusing the existing ExoAlight MCP API on 127.0.0.1:{port}.");
             Ok((port, None))
         }
         Err(error) => Err(error),
     }
 }
 
-pub fn run() -> std::io::Result<()> {
-    let port = configured_port()?;
-    serve(bind_local_listener(port)?, port, None)
-}
+#[cfg(test)]
+pub(crate) use tests::{offline::invoke as test_mcp, with_temporary_library};
 
 #[cfg(test)]
 mod tests {
@@ -1537,17 +1620,39 @@ mod tests {
         }
     }
 
+    pub(crate) fn with_temporary_library(run: impl FnOnce()) {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let root = env::temp_dir().join(crate::state::unique_id("bulk-delete"));
+        let _env = ProjectEnvironment::set(&root.join("active.json"), Some(&root.join("library")));
+        // Restore the environment before propagating a UI assertion failure.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        drop(_env);
+        drop(_lock);
+        fs::remove_dir_all(root).unwrap();
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    }
+
     fn response_json(response: &str) -> Value {
         let body = response.split("\r\n\r\n").nth(1).unwrap();
         serde_json::from_str(body).unwrap()
     }
 
+    pub(super) mod offline;
+
     fn http_request(method: &str, path: &str, body: &str) -> String {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
+            Ok(listener) => listener,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return offline::request(method, path, body, "")
+            }
+            Err(e) => panic!("loopback bind failed: {e}"),
+        };
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle(stream, port).unwrap();
+            handle(stream, port, &mut live::Waiters::default()).unwrap();
         });
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         write!(
@@ -1583,13 +1688,13 @@ mod tests {
     }
 
     #[test]
-    fn native_server_serves_the_same_editor_and_stops_with_its_owner() {
+    fn native_mcp_stops_with_its_owner() {
         let port = available_port();
         let (_, server) = start_for_native_at(port).unwrap();
         let server = server.expect("native mode should start its own server");
-        let response = get_from_running_server(port, "/");
+        let response = get_from_running_server(port, "/mcp");
         assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("<title>ExoAlight Motion Editor</title>"));
+        assert!(response.contains("ExoAlight local MCP"));
         drop(server);
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }
@@ -1602,21 +1707,26 @@ mod tests {
         let (reused_port, reused_server) = start_for_native_at(port).unwrap();
         assert_eq!(reused_port, port);
         assert!(reused_server.is_none());
-        assert!(
-            get_from_running_server(port, "/").contains("<title>ExoAlight Motion Editor</title>")
-        );
+        assert!(get_from_running_server(port, "/mcp").contains("ExoAlight local MCP"));
         drop(server);
     }
 
     #[test]
     fn initialize_and_tools_list_return_mcp_shapes() {
-        let initialized =
-            rpc(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+        let initialized = rpc(
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            DEFAULT_PORT,
+        )
+        .unwrap();
         assert_eq!(
             initialized["result"]["serverInfo"]["name"],
             "exoalign-local"
         );
-        let listed = rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        let listed = rpc(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            DEFAULT_PORT,
+        )
+        .unwrap();
         assert!(listed["result"]["tools"]
             .as_array()
             .unwrap()
@@ -1747,13 +1857,13 @@ mod tests {
         );
         call_tool("layer_delete", &json!({"layer_id":duplicate["id"]})).unwrap();
 
-        let web_add = http_request(
+        let api_add = http_request(
             "POST",
             "/api/tool",
             r#"{"name":"layer_add","arguments":{"kind":"text","text":"Shared"}} "#,
         );
-        assert!(web_add.starts_with("HTTP/1.1 200 OK"));
-        let response_body = web_add.split("\r\n\r\n").nth(1).unwrap();
+        assert!(api_add.starts_with("HTTP/1.1 200 OK"));
+        let response_body = api_add.split("\r\n\r\n").nth(1).unwrap();
         let created: Value = serde_json::from_str(response_body).unwrap();
         assert_eq!(created["layer"]["text"], "Shared");
 
@@ -1772,6 +1882,11 @@ mod tests {
         let projects_path = root.join("projects");
         let _environment = ProjectEnvironment::set(&active_path, Some(&projects_path));
 
+        assert_eq!(
+            response_json(&http_request("GET", "/api/projects", ""))["projects"],
+            json!([])
+        );
+        call_tool("layer_add", &json!({"kind":"shape","name":"First layer"})).unwrap();
         let initial_list = response_json(&http_request("GET", "/api/projects", ""));
         let active_id = initial_list["active_project_id"].as_str().unwrap();
         assert!(initial_list["projects"][0]["shared_session"]
@@ -1912,12 +2027,22 @@ mod tests {
     }
 
     #[test]
-    fn browser_editor_is_served_without_wasm_and_uses_project_actions() {
-        let response = http_request("GET", "/", "");
-        assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("<canvas id=\"canvas\"></canvas>"));
-        assert!(response.contains("./pkg/exoalign_app.js"));
-        assert!(!response.contains("Use the native app to switch projects"));
+    fn native_api_has_no_editor_or_static_file_routes() {
+        for path in [
+            "/",
+            "/index.html",
+            "/pkg/exoalign_app.js",
+            "/pkg/exoalign_app_bg.wasm",
+            "/api/device/id/manifest",
+        ] {
+            let response = http_request("GET", path, "");
+            assert!(response.starts_with("HTTP/1.1 404 Not Found"), "{path}");
+            assert_eq!(response_json(&response)["docs"], "/mcp/docs");
+        }
+        for path in ["/mcp", "/mcp/", "/mcp/docs", "/mcp/tools"] {
+            let response = http_request("GET", path, "");
+            assert!(response.starts_with("HTTP/1.1 200 OK"), "{path}");
+        }
     }
 
     #[test]

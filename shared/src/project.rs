@@ -68,7 +68,7 @@ pub enum MediaKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MediaRef {
     pub id: String,
-    pub uri: String,
+    pub uri: std::sync::Arc<str>,
     pub kind: MediaKind,
     #[serde(default)]
     pub duration_ms: Option<u64>,
@@ -103,10 +103,16 @@ pub struct Effect {
     pub effect_type: String,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default = "default_effect_strength")]
+    pub strength: f32,
     #[serde(default)]
     pub parameters: BTreeMap<String, Value>,
     #[serde(default)]
     pub keyframes: BTreeMap<String, Vec<Keyframe>>,
+}
+
+fn default_effect_strength() -> f32 {
+    1.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

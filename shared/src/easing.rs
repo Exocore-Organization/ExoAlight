@@ -88,7 +88,7 @@ fn bezier_slope(a: f64, b: f64, s: f64) -> f64 {
     (3.0 * c3 * s + 2.0 * c2) * s + c1
 }
 
-fn cubic_bezier(mut x1: f64, y1: f64, mut x2: f64, y2: f64, u: f64) -> f64 {
+pub fn cubic_bezier(mut x1: f64, y1: f64, mut x2: f64, y2: f64, u: f64) -> f64 {
     x1 = if x1.is_nan() { 0.0 } else { x1.clamp(0.0, 1.0) };
     x2 = if x2.is_nan() { 0.0 } else { x2.clamp(0.0, 1.0) };
     if u <= 0.0 {
