@@ -395,7 +395,14 @@ fn composition_responsive_layouts_and_media_actions() {
         movie()
     };
     let mut failures = vec![];
-    for (w, h) in [(360, 716), (258, 574), (768, 1024), (1280, 800)] {
+    for (w, h) in [
+        (360, 716),
+        (258, 574),
+        (435, 526),
+        (540, 662),
+        (768, 1024),
+        (1280, 800),
+    ] {
         if folder.is_none() && w != 360 && w != 1280 {
             continue;
         }
@@ -449,4 +456,100 @@ fn composition_responsive_layouts_and_media_actions() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn create_actions_stay_visible_and_clickable_above_short_window_edge() {
+    crate::server::with_temporary_library(|| {
+        for (w, h) in [
+            (435., 526.),
+            (540., 662.),
+            (360., 716.),
+            (258., 320.),
+            (1280., 800.),
+        ] {
+            for element in [false, true] {
+                let ctx = egui::Context::default();
+                theme::apply_light(&ctx);
+                let mut app = MotionApp {
+                    create_dialog: true,
+                    ..Default::default()
+                };
+                let mut new = form(movie());
+                new.element = element;
+                app.composition.new = Some(new);
+                let mut action = None;
+                let mut close = None;
+                for _ in 0..4 {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h))),
+                            ..Default::default()
+                        },
+                        |_| create(&ctx, &mut app),
+                    );
+                    for shape in &output.shapes {
+                        match &shape.shape {
+                            egui::Shape::Text(t)
+                                if t.galley.text()
+                                    == if element {
+                                        "CREATE ELEMENT"
+                                    } else {
+                                        "CREATE PROJECT"
+                                    } =>
+                            {
+                                action = Some((shape.clip_rect, t.pos + t.galley.size() * 0.5));
+                            }
+                            egui::Shape::Rect(r)
+                                if r.rect.is_positive()
+                                    && (r.rect.width() - 46.).abs() < 1.
+                                    && (r.rect.height() - 46.).abs() < 1. =>
+                            {
+                                close = Some(r.rect)
+                            }
+                            _ => {}
+                        }
+                    }
+                    output.drop_without_applying_deltas();
+                }
+                let (button, center) = action.expect("primary action");
+                let cancel =
+                    close.unwrap_or_else(|| panic!("close button {w}x{h}, action {button:?}"));
+                assert!(
+                    button.width() >= 140. && button.height() >= 44.,
+                    "{button:?}"
+                );
+                assert!((button.center() - center).length() < 2.);
+                assert!(
+                    cancel.right() < button.left() && cancel.bottom() <= h && button.bottom() <= h
+                );
+                for pressed in [true, false] {
+                    let pos = if w == 435. || w == 540. {
+                        center
+                    } else {
+                        cancel.center()
+                    };
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h))),
+                            events: vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |_| create(&ctx, &mut app),
+                    )
+                    .drop_without_applying_deltas();
+                }
+                assert!(!app.create_dialog);
+                assert_eq!(app.editor.is_some(), w == 435. || w == 540.);
+            }
+        }
+    });
 }

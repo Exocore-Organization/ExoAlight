@@ -706,6 +706,15 @@ fn info(ctx: &egui::Context, app: &mut MotionApp, page: &str) {
                 pen.text(r.center()+vec2(23.,0.),Align2::CENTER_CENTER,"ExoAlight",theme::font_medium(20.),Color32::WHITE);
                 widgets::paint_icon(&pen, widgets::Icon::Brand, Rect::from_center_size(r.center()-vec2(52.,0.),Vec2::splat(42.)),Color32::WHITE);
                 ui.add_space(12.);
+                ui.vertical_centered(|ui|{
+                    ui.label(RichText::new("Made by Choru Official").font(theme::font_semibold(16.)).color(ink()));
+                    ui.label(RichText::new("(Johnsteve Costaños)").font(theme::font_regular(14.)).color(ink()));
+                    ui.add_space(6.);
+                    ui.label("In collaboration with Exocore");
+                    ui.label("Inspired by Alight Motion");
+                });
+                ui.add_space(10.);
+                ui.separator();
                 ui.label(format!("Version   {}",env!("CARGO_PKG_VERSION")));
                 ui.label(format!("Platform   {} / {}",std::env::consts::OS,std::env::consts::ARCH));
                 ui.label(format!("Library   {} projects",app.projects.len()));
@@ -1318,12 +1327,19 @@ mod tests {
                 "tutorials",
                 "templates",
                 "drawer",
+                "updates",
+                "about",
                 "lesson",
                 "motion",
                 "dark",
             ] {
+                if std::env::var_os("EXOALIGHT_SETTINGS_CAPTURE").is_some()
+                    && !matches!(name, "drawer" | "updates" | "about")
+                {
+                    continue;
+                }
                 if w != 360
-                    && !matches!(name, "home" | "projects" | "selection")
+                    && !matches!(name, "home" | "projects" | "selection" | "updates")
                     && !(w == 768 && matches!(name, "templates" | "tutorials"))
                 {
                     continue;
@@ -1336,7 +1352,8 @@ mod tests {
                 };
                 let size = vec2(w as f32, h as f32);
                 let ctx = egui::Context::default();
-                if name == "dark" || (name == "projects" && w != 360) {
+                if matches!(name, "dark" | "updates" | "about") || (name == "projects" && w != 360)
+                {
                     theme::apply(&ctx)
                 } else {
                     theme::apply_light(&ctx)
@@ -1346,8 +1363,12 @@ mod tests {
                     app.library.toggle("item-0".into());
                     app.library.toggle("item-2".into())
                 }
-                if name == "drawer" {
-                    app.settings_open = true
+                if matches!(name, "drawer" | "updates") {
+                    app.settings_open = true;
+                    app.connections.update_status = "You’re up to date".into();
+                }
+                if name == "about" {
+                    app.feed.info = Some("About");
                 }
                 if name == "lesson" {
                     app.feed.lesson = Some(0)

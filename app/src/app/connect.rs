@@ -218,7 +218,91 @@ impl Panel {
             }
         }
     }
-    pub(super) fn check(&mut self, ctx: &egui::Context) {
+    pub(super) fn update_card(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette();
+        let busy = self.checking.is_some();
+        egui::Frame::new()
+            .fill(p.surface)
+            .corner_radius(18.)
+            .inner_margin(14.)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 10.;
+                let (header, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 42.),
+                    egui::Sense::hover(),
+                );
+                let icon = egui::Rect::from_min_size(header.min, Vec2::splat(42.));
+                widgets::paint_icon(ui.painter(), widgets::Icon::Brand, icon, p.text);
+                let title = icon.right_top() + egui::vec2(11., 0.);
+                ui.painter().text(
+                    title,
+                    egui::Align2::LEFT_TOP,
+                    "ExoAlight",
+                    theme::font_semibold(16.),
+                    p.text,
+                );
+                ui.painter().text(
+                    title + egui::vec2(0., 23.),
+                    egui::Align2::LEFT_TOP,
+                    concat!("Version ", env!("CARGO_PKG_VERSION")),
+                    theme::font_regular(12.),
+                    p.text_muted,
+                );
+                if !self.update_status.is_empty() {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.;
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(10., 16.), egui::Sense::hover());
+                        if busy {
+                            egui::Spinner::new()
+                                .color(p.accent)
+                                .paint_at(ui, dot.expand(1.));
+                        } else {
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                3.5,
+                                if self.update_status.starts_with("Could") {
+                                    p.text_muted
+                                } else {
+                                    p.accent
+                                },
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&self.update_status)
+                                    .font(theme::font_regular(13.))
+                                    .color(p.text),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+                let label = if busy {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                };
+                let button = egui::Button::new(
+                    RichText::new(label)
+                        .font(theme::font_semibold(13.))
+                        .color(p.ink),
+                )
+                .corner_radius(10.)
+                .stroke(egui::Stroke::NONE)
+                .fill(p.mint);
+                let hit = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        ui.add_sized([ui.available_width(), 40.], button)
+                    })
+                    .inner;
+                if hit.clicked() {
+                    self.check(ui.ctx());
+                }
+            });
+    }
+    fn check(&mut self, ctx: &egui::Context) {
         if self.checking.is_none() {
             self.checking = Some(worker(ctx, update));
             self.update_status = "Checking GitHub…".into();
@@ -606,7 +690,7 @@ impl Panel {
                     self.available = Some(version);
                     "Update available".to_owned()
                 }
-                Ok(None) => format!("v{CURRENT} is up to date"),
+                Ok(None) => "You’re up to date".into(),
                 Err(_) => "Couldn’t check GitHub. Try again later.".to_owned(),
             }
         }

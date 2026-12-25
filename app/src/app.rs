@@ -2232,6 +2232,7 @@ fn draw_settings_drawer(
                                         );
                                     });
 
+                                    app.connections.update_card(ui);
                                     egui::Frame::new()
                                         .fill(palette.surface)
                                         .inner_margin(16.0)
@@ -2239,14 +2240,28 @@ fn draw_settings_drawer(
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing.y = 16.0;
                                             draw_settings_appearance(ui, &mut app.theme_mode);
-                                            if ui.button("Check for updates").clicked() {
-                                                app.connections.check(ctx);
-                                            }
-                                            ui.small(&app.connections.update_status);
-                                            ui.checkbox(
-                                                &mut app.feed.reduced,
-                                                "Reduce Home motion",
-                                            );
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(if drawer_width < 260. {
+                                                        "Reduce motion"
+                                                    } else {
+                                                        "Reduce Home motion"
+                                                    })
+                                                    .size(13.)
+                                                    .color(palette.text),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        draw_settings_toggle(
+                                                            ui,
+                                                            &mut app.feed.reduced,
+                                                        );
+                                                    },
+                                                );
+                                            });
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(if drawer_width < 260. {

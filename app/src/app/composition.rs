@@ -422,6 +422,31 @@ fn surface(
     full: bool,
     draw: impl FnOnce(&mut Ui),
 ) -> bool {
+    sheet(ctx, id, color, full, |ui, max_h| {
+        scroll_body(ui, max_h, draw)
+    })
+}
+
+fn scroll_body(ui: &mut Ui, height: f32, draw: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width();
+    egui::ScrollArea::vertical()
+        .min_scrolled_height(0.)
+        .max_height(height.max(0.))
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.set_width(width);
+            draw(ui);
+        });
+}
+
+fn sheet(
+    ctx: &egui::Context,
+    id: &'static str,
+    color: Color32,
+    full: bool,
+    draw: impl FnOnce(&mut Ui, f32),
+) -> bool {
     let screen = ctx.content_rect().size();
     let small = is_home_mobile_layout(screen.x);
     let width = if small { screen.x } else { 484. };
@@ -457,14 +482,7 @@ fn surface(
             // unless it is explicitly offered the real viewport height.
             ui.set_max_height(max_h);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            egui::ScrollArea::vertical()
-                .max_height(max_h)
-                .auto_shrink([false, true])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    draw(ui);
-                });
+            draw(ui, max_h);
         });
     shown.should_close()
 }
@@ -1065,71 +1083,93 @@ pub(super) fn create(ctx: &egui::Context, app: &mut MotionApp) {
     });
     let mut cancel = false;
     let mut confirm = false;
-    let close = surface(ctx, "new-project-modal", PAPER, false, |ui| {
-        ui.add_space(27.);
-        let tabs = inset(row(ui, 44.));
-        ui.painter().rect_filled(tabs, 8., WHITE);
-        for (i, title) in ["PROJECT", "ELEMENT"].into_iter().enumerate() {
-            let tab = Rect::from_min_size(
-                tabs.min + Vec2::X * tabs.width() * 0.5 * i as f32,
-                vec2(tabs.width() * 0.5, tabs.height()),
-            )
-            .shrink(3.);
-            let selected = new.element == (i == 1);
-            let tab_btn = ui.interact(tab, ui.make_persistent_id(title), Sense::click());
-            if selected || tab_btn.hovered() {
-                ui.painter()
-                    .rect_filled(tab, 7., if selected { NAVY } else { PAPER });
-            }
-            ui.painter().text(
-                tab.center(),
-                Align2::CENTER_CENTER,
-                title,
-                theme::font_medium(13.),
-                if selected { MINT } else { NAVY },
-            );
-            if tab_btn.clicked() && !selected {
-                new.element = i == 1;
-                if new.title == new.default_title || new.title.trim().is_empty() {
-                    new.default_title = next_name(&app.projects, new.element);
-                    new.title.clone_from(&new.default_title);
+    let close = sheet(ctx, "new-project-modal", PAPER, false, |ui, max_h| {
+        // Neither an expanded form nor a software keyboard can scroll the
+        // actions out of reach. Reserve the bottom row before laying out fields.
+        let footer = 76_f32.min(max_h);
+        scroll_body(ui, max_h - footer, |ui| {
+            ui.add_space(27.);
+            let tabs = inset(row(ui, 44.));
+            ui.painter().rect_filled(tabs, 8., WHITE);
+            for (i, title) in ["PROJECT", "ELEMENT"].into_iter().enumerate() {
+                let tab = Rect::from_min_size(
+                    tabs.min + Vec2::X * tabs.width() * 0.5 * i as f32,
+                    vec2(tabs.width() * 0.5, tabs.height()),
+                )
+                .shrink(3.);
+                let selected = new.element == (i == 1);
+                let tab_btn = ui.interact(tab, ui.make_persistent_id(title), Sense::click());
+                if selected || tab_btn.hovered() {
+                    ui.painter()
+                        .rect_filled(tab, 7., if selected { NAVY } else { PAPER });
+                }
+                ui.painter().text(
+                    tab.center(),
+                    Align2::CENTER_CENTER,
+                    title,
+                    theme::font_medium(13.),
+                    if selected { MINT } else { NAVY },
+                );
+                if tab_btn.clicked() && !selected {
+                    new.element = i == 1;
+                    if new.title == new.default_title || new.title.trim().is_empty() {
+                        new.default_title = next_name(&app.projects, new.element);
+                        new.title.clone_from(&new.default_title);
+                    }
                 }
             }
-        }
-        ui.add_space(26.);
-        let name = inset(row(ui, 34.)).shrink2(vec2(3., 0.));
-        field(ui, name, "new-title", &mut new.title, NAVY, true);
-        ui.add_space(10.);
-        choices(ui, &mut new.draft, true, new.element);
-        ui.add_space(10.);
-        let r = inset(row(ui, 44.));
+            ui.add_space(26.);
+            let name = inset(row(ui, 34.)).shrink2(vec2(3., 0.));
+            field(ui, name, "new-title", &mut new.title, NAVY, true);
+            ui.add_space(10.);
+            choices(ui, &mut new.draft, true, new.element);
+        });
+        let actions = inset(row(ui, footer)).shrink2(vec2(0., (footer - 46.).max(0.) * 0.5));
+        let mut back = actions;
+        back.max.x = back.left() + actions.height().min(actions.width() * 0.25);
+        let mut primary = actions;
+        primary.min.x = back.right() + 10.;
+        ui.painter().rect_filled(back, 9., WHITE);
+        cancel = glyph(ui, back, "Close creation", widgets::Icon::Close, NAVY);
         let label = if new.element {
             "CREATE ELEMENT"
         } else {
             "CREATE PROJECT"
         };
         let good = !new.title.trim().is_empty() && new.draft.valid();
-        let hit = ui.interact(r, ui.make_persistent_id("confirm-new"), Sense::click());
-        if hit.hovered() && good {
-            ui.painter().rect_filled(r, 7., NAVY.gamma_multiply(0.06));
-        }
-        ui.painter().text(
-            r.right_center(),
-            Align2::RIGHT_CENTER,
+        let hit = ui.interact(
+            primary,
+            ui.make_persistent_id("confirm-new"),
+            if good { Sense::click() } else { Sense::hover() },
+        );
+        let (fill, ink) = if !good {
+            (Color32::from_rgb(215, 219, 226), MUTED)
+        } else if hit.is_pointer_button_down_on() {
+            (MINT, NAVY)
+        } else if hit.hovered() || hit.has_focus() {
+            (PANEL, MINT)
+        } else {
+            (NAVY, MINT)
+        };
+        ui.painter().rect_filled(primary, 9., fill);
+        ui.painter_at(primary).text(
+            primary.center(),
+            Align2::CENTER_CENTER,
             label,
-            theme::font_medium(13.5),
-            if good { NAVY } else { MUTED },
+            theme::font_semibold(14.),
+            ink,
         );
-        confirm = hit.clicked() && good;
-        ui.add_space(31.);
-        let foot = row(ui, 55.);
-        cancel = glyph(
-            ui,
-            Rect::from_center_size(foot.center(), Vec2::splat(44.)),
-            "Close creation",
-            widgets::Icon::Close,
-            NAVY,
-        );
+        if good {
+            confirm = hit
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked();
+        } else {
+            hit.on_hover_text(if new.title.trim().is_empty() {
+                "Enter a name"
+            } else {
+                "Check the project dimensions"
+            });
+        }
     });
     if close || cancel {
         app.create_dialog = false;
