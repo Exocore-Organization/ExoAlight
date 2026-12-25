@@ -1,0 +1,50 @@
+name: Native test packages
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Windows x64 and check the executable
+        shell: pwsh
+        run: |
+          rustup update stable
+          rustup default stable
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          ./scripts/package-exe.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoAlight-windows-x64
+          path: target/dist/ExoAlight.exe
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify a debug-signed ARM64 APK
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoAlight-android-arm64
+          path: target/dist/ExoAlight-arm64-debug.apk
+          if-no-files-found: error

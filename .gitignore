@@ -1,2 +1,10 @@
 /target/
-/app/web/
+
+# Local signing material
+*.p12
+*.jks
+*.keystore
+*.pass
+
+# Local session handoff notes
+/.reminder/
