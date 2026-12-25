@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-pub const DEFAULT_PACKAGE: &str = "com.exoalign.editor";
+pub const DEFAULT_PACKAGE: &str = "org.exocore.exoalight";
 
 pub fn package() -> String {
     env::var("EXOALIGN_PACKAGE").unwrap_or_else(|_| DEFAULT_PACKAGE.to_owned())
@@ -130,7 +130,7 @@ mod tests {
     use super::DEFAULT_PACKAGE;
 
     #[test]
-    fn defaults_to_exoalign_android_package() {
-        assert_eq!(DEFAULT_PACKAGE, "com.exoalign.editor");
+    fn defaults_to_exoalight_android_package() {
+        assert_eq!(DEFAULT_PACKAGE, "org.exocore.exoalight");
     }
 }

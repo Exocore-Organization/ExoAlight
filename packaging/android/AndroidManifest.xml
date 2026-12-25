@@ -8,7 +8,7 @@
         android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name="org.exocore.exoalight.EditorActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode">
-            <meta-data android:name="android.app.lib_name" android:value="exoalign_app"/>
+            <meta-data android:name="android.app.lib_name" android:value="exoalight_app"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

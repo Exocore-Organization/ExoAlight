@@ -10,7 +10,7 @@ use crate::state::{
 use crate::theme;
 use crate::widgets::{self, Icon};
 use eframe::egui::{self, Align, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use exoalign_shared::project::Effect;
+use exoalight_shared::project::Effect;
 use image::{DynamicImage, Rgba, RgbaImage};
 use std::collections::BTreeMap;
 
@@ -5286,7 +5286,7 @@ fn draw_effect_categories(ui: &mut egui::Ui, state: &mut EditorState) {
     let width = ui.available_width();
     let tile_width = ((width - 8.0) * 0.5).max(0.0);
     let tile_height = (ui.ctx().content_rect().height() * 0.077).clamp(46., 66.);
-    for (row_index, categories) in exoalign_shared::effects::CATEGORIES.chunks(2).enumerate() {
+    for (row_index, categories) in exoalight_shared::effects::CATEGORIES.chunks(2).enumerate() {
         ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = 8.0;
             for (category_id, label) in categories {
@@ -5313,7 +5313,7 @@ fn draw_effect_categories(ui: &mut egui::Ui, state: &mut EditorState) {
                 }
             }
         });
-        if row_index + 1 < exoalign_shared::effects::CATEGORIES.len().div_ceil(2) {
+        if row_index + 1 < exoalight_shared::effects::CATEGORIES.len().div_ceil(2) {
             ui.add_space(7.0);
         }
     }
@@ -5398,7 +5398,7 @@ fn draw_effect_grid(
 }
 
 fn effect_category_label(id: &str) -> Option<&'static str> {
-    exoalign_shared::effects::CATEGORIES
+    exoalight_shared::effects::CATEGORIES
         .iter()
         .find(|(category_id, _)| *category_id == id)
         .map(|(_, label)| *label)
@@ -6339,17 +6339,17 @@ mod tests {
     };
     use crate::state::{EditorState, LayerKind};
     use eframe::egui::{Color32, Pos2, Rect};
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     #[test]
     fn reference_catalog_resolves_all_categories_and_entries() {
-        let cat = exoalign_shared::effects::EffectCatalog::bundled().unwrap();
+        let cat = exoalight_shared::effects::EffectCatalog::bundled().unwrap();
         assert_eq!(crate::effect_menu::ENTRIES.len(), 184);
         for &(key, name, category) in crate::effect_menu::ENTRIES {
             assert!(cat.get(key).is_some(), "Missing {key} for {name}");
             assert!(super::effect_category_label(category).is_some());
         }
-        for &(category, _) in exoalign_shared::effects::CATEGORIES {
+        for &(category, _) in exoalight_shared::effects::CATEGORIES {
             assert!(crate::effect_menu::ENTRIES
                 .iter()
                 .any(|entry| entry.2 == category));

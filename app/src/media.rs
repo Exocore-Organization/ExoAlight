@@ -12,7 +12,7 @@ pub(crate) use video::{PreviewDecoder, Videos};
 use crate::state::{EditorState, Layer, LayerKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eframe::egui;
-use exoalign_shared::project::{Clip, MediaKind, MediaRef, Rational, Track, TrackKind};
+use exoalight_shared::project::{Clip, MediaKind, MediaRef, Rational, Track, TrackKind};
 use image::ImageDecoder;
 use std::{io::Cursor, sync::Arc};
 

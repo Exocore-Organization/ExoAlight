@@ -1,7 +1,7 @@
 pub(crate) mod timing;
 use eframe::egui::Color32;
-use exoalign_shared::effects::EffectCatalog;
-use exoalign_shared::project::{Effect, MediaRef, Project, Track};
+use exoalight_shared::effects::EffectCatalog;
+use exoalight_shared::project::{Effect, MediaRef, Project, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1013,7 +1013,7 @@ impl Layer {
 #[derive(Clone)]
 pub struct EditorSnapshot {
     dimensions: [u32; 2],
-    frame_rate: exoalign_shared::project::FrameRate,
+    frame_rate: exoalight_shared::project::FrameRate,
     background: Option<[u8; 4]>,
     duration_sec: f32,
     camera: CameraValues,
@@ -2602,7 +2602,7 @@ impl EditorState {
                     clip.start_frame = (layer.start_sec.max(0.0) as f64 * fps).round() as u64;
                     let end_frame = (layer.end_sec as f64 * fps).round() as u64;
                     clip.duration_frames = end_frame.saturating_sub(clip.start_frame).max(1);
-                    clip.playback_speed = exoalign_shared::project::Rational {
+                    clip.playback_speed = exoalight_shared::project::Rational {
                         numerator: (layer.speed.clamp(0.25, 4.0) * 100.0).round() as u32,
                         denominator: 100,
                     };
@@ -2691,13 +2691,13 @@ fn layers_from_project_tracks(project: &Project) -> Vec<Layer> {
             clip.playback_speed.numerator as f32 / clip.playback_speed.denominator.max(1) as f32;
         layer.start_sec = start;
         layer.end_sec = end;
-        if track.kind == exoalign_shared::project::TrackKind::Audio {
+        if track.kind == exoalight_shared::project::TrackKind::Audio {
             layer.shape = "Audio Track".into();
             layers.push(layer);
             continue;
         }
         if let Some(media) = project.media.iter().find(|m| m.id == clip.media_id) {
-            if media.kind == exoalign_shared::project::MediaKind::Video
+            if media.kind == exoalight_shared::project::MediaKind::Video
                 && media.uri.starts_with("data:video/")
             {
                 layer.shape = "Video".into();
@@ -2723,7 +2723,7 @@ pub fn unique_id(prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exoalign_shared::project::FrameRate;
+    use exoalight_shared::project::FrameRate;
 
     fn blank_state() -> EditorState {
         let mut project = Project::new(

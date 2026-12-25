@@ -3,7 +3,7 @@
 use crate::state::{EditorState, LayerKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eframe::egui::{self, FontData, FontFamily, FontId};
-use exoalign_shared::project::Project;
+use exoalight_shared::project::Project;
 use std::sync::mpsc;
 
 const KEY: &str = "exoalign.fonts";

@@ -1,4 +1,4 @@
-//! Fresh, frame-based project schema for the Linux-first ExoAlign editor.
+//! Fresh, frame-based project schema for the Linux-first ExoAlight editor.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

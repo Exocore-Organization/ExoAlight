@@ -30,5 +30,5 @@ fn main() {
     assert!(status
         .expect("Windows resource compiler required. Use a VS Developer shell or MinGW.")
         .success());
-    println!("cargo:rustc-link-arg-bin=exoalign={}", object.display());
+    println!("cargo:rustc-link-arg-bin=exoalight={}", object.display());
 }

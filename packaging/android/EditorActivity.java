@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Native editor with a scoped Storage Access Framework document picker. */
 public final class EditorActivity extends NativeActivity {
-    static { System.loadLibrary("exoalign_app"); }
+    static { System.loadLibrary("exoalight_app"); }
     private native void bind(boolean attach);
     private final AtomicReference<Choice> pending = new AtomicReference<>();
     private static final int REQUEST = 81;

@@ -34,7 +34,7 @@ launching to change the port.
 ### Standard input/output
 
 Build with `cargo build --release`. Configure a client with the absolute
-path to `target/release/exoalign` (or `exoalign.exe` on Windows) and the
+path to `target/release/exoalight` (or `exoalight.exe` on Windows) and the
 single argument `mcp-stdio`. Send one JSON-RPC message per line. Use
 `resources/list` then `resources/read` to read the guide directly.
 Keep that process running when polling an export job.

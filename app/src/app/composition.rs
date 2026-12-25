@@ -5,7 +5,7 @@ use crate::export::Format;
 use crate::media::{Asset, Picker};
 use crate::state::{background, Layer, BACKGROUND_METADATA_KEY};
 use egui::{pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Ui};
-use exoalign_shared::project::{Effect, FrameRate, Keyframe};
+use exoalight_shared::project::{Effect, FrameRate, Keyframe};
 
 #[cfg(test)]
 mod tests;

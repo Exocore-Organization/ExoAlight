@@ -1,4 +1,4 @@
-//! Rust home for shared ExoAlign editor and media functionality.
+//! Rust home for shared ExoAlight editor and media functionality.
 //!
 //! Modules are migrated from `../../shared/` in small, behavior-preserving batches.
 //! The reference implementation remains authoritative until each batch is

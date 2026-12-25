@@ -1,6 +1,6 @@
 //! Detect animated text spacing and variable-font axis properties.
 //!
-//! Detects ExoAlign text timing from the compatible scene XML format.
+//! Detects ExoAlight text timing from the compatible scene XML format.
 
 use crate::legacy_xml::{XmlError, XmlNode};
 

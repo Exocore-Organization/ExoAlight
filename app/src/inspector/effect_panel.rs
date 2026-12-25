@@ -1,7 +1,7 @@
 //! Fixed effect header with independently scrolling controls, in both workspace layouts.
 use super::*;
 use crate::motion_effects as fx;
-use exoalign_shared::{effects::EffectParam, project::Interpolation};
+use exoalight_shared::{effects::EffectParam, project::Interpolation};
 
 #[derive(Default)]
 pub(crate) struct Selection {

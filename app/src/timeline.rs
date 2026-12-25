@@ -1598,7 +1598,7 @@ pub(crate) fn draw_footer(ui: &mut egui::Ui, state: &mut EditorState, panel: Rec
 mod tests {
     use super::*;
     use crate::state::LayerKind;
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     fn state_with_two_layers() -> EditorState {
         let mut project = Project::new(

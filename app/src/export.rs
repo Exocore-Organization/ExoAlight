@@ -1,8 +1,8 @@
 //! Software output of the editor's composition meshes, without selection UI.
 use crate::{app, inspector, rig, state::EditorState, theme, viewport};
 use eframe::egui::{self, epaint::ImageData, ColorImage, Pos2, Rect, TextureId, Vec2};
-pub(crate) use exoalign_raster::raster;
-use exoalign_shared::project::Project;
+pub(crate) use exoalight_raster::raster;
+use exoalight_shared::project::Project;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -27,7 +27,7 @@ pub(crate) fn preview_png(project: Project) -> Result<Vec<u8>, String> {
 struct Renderer {
     ctx: egui::Context,
     state: EditorState,
-    textures: exoalign_raster::Textures,
+    textures: exoalight_raster::Textures,
     videos: crate::media::Videos,
 }
 
@@ -110,7 +110,7 @@ impl Renderer {
             .ctx
             .tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
         let bg = crate::state::background(&state.project).unwrap_or([0; 4]);
-        exoalign_raster::compose(image, bg, &meshes, &self.textures)?;
+        exoalight_raster::compose(image, bg, &meshes, &self.textures)?;
         for id in &out.textures_delta.free {
             self.textures.remove(id);
         }
@@ -253,7 +253,7 @@ mod tests {
     use super::*;
     use crate::{inspector::add_catalog_effect, state::LayerKind};
     use egui::Color32;
-    use exoalign_shared::project::{FrameRate, Interpolation, Keyframe};
+    use exoalight_shared::project::{FrameRate, Interpolation, Keyframe};
     fn scene() -> EditorState {
         let mut p = Project::new(
             "render",

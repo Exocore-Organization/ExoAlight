@@ -391,7 +391,7 @@ fn displaced_outline(layer: &Layer, size: Vec2, frame: f32) -> Option<Vec<Pos2>>
     for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
         for k in 0..steps {
             let v = a.lerp(*b, k as f32 / steps as f32).to_vec2();
-            let n = exoalign_shared::easing::simplex_noise2(
+            let n = exoalight_shared::easing::simplex_noise2(
                 (v.x * scale + phase) as f64,
                 (v.y * scale - phase * 0.5) as f64,
                 true,
@@ -3419,7 +3419,7 @@ fn escape_uri(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::state::LayerKind;
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     fn editor_state_with_layer() -> EditorState {
         let mut project = Project::new(
@@ -3901,12 +3901,12 @@ mod tests {
 
     #[test]
     fn svg_export_contains_only_real_active_layers() {
-        let mut project = exoalign_shared::project::Project::new(
+        let mut project = exoalight_shared::project::Project::new(
             "svg-test",
             "Blank",
             1920,
             1080,
-            exoalign_shared::project::FrameRate {
+            exoalight_shared::project::FrameRate {
                 numerator: 30,
                 denominator: 1,
             },
@@ -3993,12 +3993,12 @@ mod tests {
 
     #[test]
     fn added_shapes_export_to_their_own_geometry() {
-        let project = exoalign_shared::project::Project::new(
+        let project = exoalight_shared::project::Project::new(
             "shape-test",
             "Shapes",
             1920,
             1080,
-            exoalign_shared::project::FrameRate {
+            exoalight_shared::project::FrameRate {
                 numerator: 30,
                 denominator: 1,
             },

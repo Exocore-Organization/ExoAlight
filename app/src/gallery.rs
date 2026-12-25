@@ -72,7 +72,7 @@ pub fn tile(ui: &egui::Ui, rect: Rect, key: &str, category: &str, banner: bool) 
 
 #[test]
 fn every_effect_has_decodable_offline_art() {
-    let catalog = exoalign_shared::effects::EffectCatalog::bundled().unwrap();
+    let catalog = exoalight_shared::effects::EffectCatalog::bundled().unwrap();
     for def in catalog.definitions {
         let img = image::load_from_memory(artwork()[def.key.as_str()])
             .unwrap_or_else(|e| panic!("{}: {e}", def.key));

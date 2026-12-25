@@ -696,7 +696,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut EditorState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
     fn scene() -> EditorState {
         let mut p = Project::new(
             "vec",

@@ -4,8 +4,8 @@ use crate::{
     theme, widgets,
 };
 use eframe::egui::{self, Color32, Vec2};
-use exoalign_shared::effects::EffectParam;
-use exoalign_shared::project::{Effect, Interpolation, Keyframe};
+use exoalight_shared::effects::EffectParam;
+use exoalight_shared::project::{Effect, Interpolation, Keyframe};
 
 pub fn key(effect: &Effect) -> &str {
     effect

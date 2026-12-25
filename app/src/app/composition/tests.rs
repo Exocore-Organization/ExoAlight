@@ -331,7 +331,7 @@ fn capture(name: &str, size: Vec2, folder: Option<&Path>, clip: &Asset) -> Vec<S
         let pending = folder.is_some()
             && app.editor.as_ref().is_some_and(|s| {
                 s.project.tracks.iter().any(|t| {
-                    t.kind == exoalign_shared::project::TrackKind::Video
+                    t.kind == exoalight_shared::project::TrackKind::Video
                         && !s.image_previews.contains_key(&t.id)
                 })
             });

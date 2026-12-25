@@ -674,7 +674,7 @@ pub(crate) fn parent_button(ui: &mut egui::Ui, state: &mut EditorState, width: f
 mod tests {
     use super::*;
     use crate::{inspector, viewport};
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     fn scene() -> EditorState {
         let mut p = Project::new(

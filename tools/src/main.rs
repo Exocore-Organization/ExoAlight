@@ -1,12 +1,12 @@
-use exoalign_shared::project::{FrameRate, Project};
-use exoalign_shared::storage::{load_project, save_project};
+use exoalight_shared::project::{FrameRate, Project};
+use exoalight_shared::storage::{load_project, save_project};
 use std::env;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("exoalign-tools: {error}");
+        eprintln!("exoalight-tools: {error}");
         std::process::exit(2);
     }
 }
@@ -16,7 +16,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match args.next().as_deref() {
         Some("project") => match args.next().as_deref() {
             Some("create") => {
-                let path = args.next().ok_or("usage: exoalign-tools project create <path> <title> <width> <height> <fps-num> <fps-den>")?;
+                let path = args.next().ok_or("usage: exoalight-tools project create <path> <title> <width> <height> <fps-num> <fps-den>")?;
                 let title = args.next().ok_or("project title is required")?;
                 let width: u32 = args.next().ok_or("width is required")?.parse()?;
                 let height: u32 = args.next().ok_or("height is required")?.parse()?;
@@ -52,7 +52,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("validate") => {
                 let path = args
                     .next()
-                    .ok_or("usage: exoalign-tools project validate <path>")?;
+                    .ok_or("usage: exoalight-tools project validate <path>")?;
                 let project = load_project(Path::new(&path))?;
                 println!(
                     "valid project: {} — {} ({}x{}, {}/{} fps, {} frames)",
@@ -66,10 +66,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 Ok(())
             }
-            _ => Err("usage: exoalign-tools project <create|validate> ...".into()),
+            _ => Err("usage: exoalight-tools project <create|validate> ...".into()),
         },
         Some("adb-api") => {
-            println!("{}", exoalign_tools::sdk::api_level());
+            println!("{}", exoalight_tools::sdk::api_level());
             Ok(())
         }
         _ => Err("commands: project create, project validate, adb-api".into()),

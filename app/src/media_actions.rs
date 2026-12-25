@@ -152,7 +152,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
         .find(|t| t.id == l.id)
         .and_then(|t| t.clips.first());
     let media = clip.and_then(|c| s.project.media.iter().find(|m| m.id == c.media_id));
-    let video = media.is_some_and(|m| m.kind == exoalign_shared::project::MediaKind::Video);
+    let video = media.is_some_and(|m| m.kind == exoalight_shared::project::MediaKind::Video);
     let info_id = ui.make_persistent_id(("media-info", &l.id));
     let mut info = ui.data(|d| d.get_temp::<bool>(info_id)).unwrap_or(false);
     let mut action = None;

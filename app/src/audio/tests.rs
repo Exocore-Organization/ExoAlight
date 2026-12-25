@@ -6,7 +6,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eframe::egui;
-use exoalign_shared::project::{FrameRate, Project};
+use exoalight_shared::project::{FrameRate, Project};
 
 const SILENT: &[u8] = include_bytes!("../server/tests/silent.mp4");
 

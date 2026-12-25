@@ -2,7 +2,7 @@
 //! tools/export_check.py. Use a new output path for each run.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use exoalign_shared::project::FrameRate;
+use exoalight_shared::project::FrameRate;
 
 #[test]
 #[ignore = "needs FFmpeg and EXOALIGHT_BENCH_OUTPUT"]

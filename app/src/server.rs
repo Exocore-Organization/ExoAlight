@@ -1,5 +1,5 @@
-use exoalign_shared::effects::EffectDefinition;
-use exoalign_shared::project::{FrameRate, Project};
+use exoalight_shared::effects::EffectDefinition;
+use exoalight_shared::project::{FrameRate, Project};
 mod storage;
 use serde_json::{json, Value};
 use storage::{load_project, save_project};
@@ -79,7 +79,7 @@ pub(crate) fn active_project() -> Result<Project, String> {
 // A damaged active bridge must not hide unrelated XML files. Only a
 // user-initiated switch may replace it. Keep the bytes first for recovery.
 fn preserve_unreadable_session() -> Result<(), String> {
-    use exoalign_shared::storage::{load_project as load_json, StorageError};
+    use exoalight_shared::storage::{load_project as load_json, StorageError};
     let path = project_path();
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
@@ -907,7 +907,7 @@ fn sync_media_layer(project: &mut Project, id: &str, layer: &Value) {
         clip.duration_frames = ((end - start).max(0.0) * fps).round().max(1.0) as u64;
     }
     if let Some(speed) = layer.get("speed").and_then(Value::as_f64) {
-        clip.playback_speed = exoalign_shared::project::Rational {
+        clip.playback_speed = exoalight_shared::project::Rational {
             numerator: (speed.clamp(0.25, 4.0) * 100.0).round() as u32,
             denominator: 100,
         };
@@ -1608,7 +1608,7 @@ pub(crate) use tests::{offline::invoke as test_mcp, with_temporary_library};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exoalign_shared::project::{Clip, Rational, Track, TrackKind};
+    use exoalight_shared::project::{Clip, Rational, Track, TrackKind};
     use std::net::TcpListener;
     use std::sync::Mutex;
 

@@ -48,7 +48,7 @@ impl Curve {
             Self::Hold => 0.,
             Self::Cubic(points) => {
                 let [a, b, c, d] = points.map(|v| f64::from(v.clamp(0., 1.)));
-                exoalign_shared::easing::cubic_bezier(a, b, c, d, t.into()) as f32
+                exoalight_shared::easing::cubic_bezier(a, b, c, d, t.into()) as f32
             }
         }
     }
@@ -465,7 +465,7 @@ pub fn graph(ui: &mut egui::Ui, state: &mut EditorState) {
 mod tests {
     use super::*;
     use crate::{inspector, state::LayerKind};
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     #[test]
     fn independent_null_tracks_hold_and_reopen_with_per_segment_curves() {

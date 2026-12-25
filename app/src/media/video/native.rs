@@ -130,10 +130,9 @@ impl Stream {
             .as_mut()
             .and_then(|p| p.0.stdout.as_mut())
             .ok_or("Could not open the MP4 decoder")?;
-        let image =
-            exoalign_raster::read_rgba(self.size, output, frame - self.next + 1).map_err(|_| {
-                "Could not decode this frame. Check the video stream and FFmpeg installation."
-            })?;
+        let image = exoalight_raster::read_rgba(self.size, output, frame - self.next + 1).map_err(
+            |_| "Could not decode this frame. Check the video stream and FFmpeg installation.",
+        )?;
         self.next = frame + 1;
         Ok(image)
     }

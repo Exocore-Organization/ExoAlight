@@ -9,7 +9,7 @@ mod remote;
 use crate::state::{EditorState, InspectorTab, ProjectPage};
 use crate::{inspector, state, theme, timeline, viewport, widgets};
 use eframe::egui::{self, Color32, RichText, Vec2};
-use exoalign_shared::project::Project;
+use exoalight_shared::project::Project;
 pub(crate) use output::element;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -4266,7 +4266,7 @@ mod editor_checks {
 
     use super::*;
     use crate::state::{AddSubTab, BorderShadowTab, FillMode, LayerKind, TransformSubTab};
-    use exoalign_shared::project::FrameRate;
+    use exoalight_shared::project::FrameRate;
 
     fn phone_gesture(
         ctx: &egui::Context,
@@ -5165,7 +5165,7 @@ mod editor_checks {
 
     #[test]
     fn phone_parameter_jumps_follow_clip_start_without_changing_history() {
-        use exoalign_shared::project::{Interpolation, Keyframe};
+        use exoalight_shared::project::{Interpolation, Keyframe};
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut app = editor();

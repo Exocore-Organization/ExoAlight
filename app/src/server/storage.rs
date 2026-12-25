@@ -2,7 +2,7 @@
 //! Long-lived project files are XML. Each restored ZIP owns its own directory.
 use super::*;
 use crate::archive;
-use exoalign_shared::storage as json_store;
+use exoalight_shared::storage as json_store;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, OnceLock},

@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
 export CARGO_TARGET_DIR="$root/target"
-cargo build --locked --release -p exoalign-app --bin exoalign
+cargo build --locked --release -p exoalight-app --bin exoalight
 arch=$(dpkg --print-architecture)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml)
 out="$root/target/dist"
@@ -12,7 +12,7 @@ mkdir -p "$out"
 tmp=$(mktemp -d "$root/target/deb.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 app="$tmp/pkg"
-install -Dm755 target/release/exoalign "$app/usr/bin/exoalight"
+install -Dm755 target/release/exoalight "$app/usr/bin/exoalight"
 install -Dm644 packaging/linux/ExoAlight.desktop "$app/usr/share/applications/ExoAlight.desktop"
 for pair in "scalable exoalight.svg" "128x128 window.png" "1024x1024 exoalight.png"; do
     set -- $pair

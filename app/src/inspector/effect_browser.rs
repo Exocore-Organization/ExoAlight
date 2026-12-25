@@ -1,6 +1,6 @@
 //! Effect details and preset selection shared by the full-screen browser and sidebar.
 use super::*;
-use exoalign_shared::{
+use exoalight_shared::{
     effects::EffectDefinition,
     project::{Interpolation, Keyframe},
 };
@@ -386,7 +386,7 @@ pub(super) fn sheet(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     #[test]
     fn fx_sheet_all_catalog_presets_and_flip_timing() {

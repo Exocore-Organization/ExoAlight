@@ -142,7 +142,7 @@ A changed sync token indicates a new snapshot. A summary can replace the matchin
 
 ### Audio, video, fonts and portable projects
 
-Launch ExoAlight and read GET /mcp/docs. A local client can also run `exoalign mcp-stdio` using one JSON-RPC message per line. Keep that process running while polling an export. The persistent project library is shared between transports. View navigation and export progress belong to the process receiving the request.
+Launch ExoAlight and read GET /mcp/docs. A local client can also run `exoalight mcp-stdio` using one JSON-RPC message per line. Keep that process running while polling an export. The persistent project library is shared between transports. View navigation and export progress belong to the process receiving the request.
 
 Read editor_get first to verify the project, audio_tracks, layer IDs and font names. Replace the placeholders in these examples with complete base64 data from files the user selected. Use image_add or video_add at the playhead. Audio accepts M4A with AAC or MP3, up to 20 MiB per input and 16,777,216 decoded samples. A separate clip can start at frame zero. Each request and saved JSON document is limited to 64 MiB.
 

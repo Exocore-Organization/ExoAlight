@@ -3,7 +3,7 @@ use super::*;
 use crate::inspector::effect_browser as browser;
 use crate::state::{EditorState, Layer, LayerAlignment};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use exoalign_shared::project::{Effect, Keyframe};
+use exoalight_shared::project::{Effect, Keyframe};
 
 fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
@@ -36,11 +36,11 @@ pub(super) fn embedded_only(p: &Project) -> Result<(), String> {
         }
     }
     if p.media.iter().any(|m| match m.kind {
-        exoalign_shared::project::MediaKind::Video => {
+        exoalight_shared::project::MediaKind::Video => {
             !crate::media::embedded(&m.uri) && !m.uri.starts_with("data:image/")
         }
-        exoalign_shared::project::MediaKind::Audio => !crate::audio::embedded(&m.uri),
-        exoalign_shared::project::MediaKind::Generated
+        exoalight_shared::project::MediaKind::Audio => !crate::audio::embedded(&m.uri),
+        exoalight_shared::project::MediaKind::Generated
             if m.uri.starts_with("generated://") || m.uri.starts_with("builtin:") =>
         {
             false
@@ -247,7 +247,7 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
     let index = a["index"].as_u64().unwrap_or(0) as usize;
     let result = match name {
         "editor_get" => {
-            let audio_tracks=s.project.tracks.iter().filter(|t|t.kind==exoalign_shared::project::TrackKind::Audio)
+            let audio_tracks=s.project.tracks.iter().filter(|t|t.kind==exoalight_shared::project::TrackKind::Audio)
                 .map(|t|json!({"layer_id":t.id,"name":t.name,"muted":t.muted,"hidden":t.hidden,"clips":t.clips})).collect::<Vec<_>>();
             return Ok(
                 json!({"project":summary(&s.project),"layers":tree(&s.layers),"audio_tracks":audio_tracks,"fonts":crate::fonts::names(&s.project),"markers_sec":s.markers,"camera":camera(&s),"presets":s.layer_presets.iter().map(|p|&p.name).collect::<Vec<_>>(),"ui":view::status()}),
@@ -492,7 +492,9 @@ fn effect_info(s: &EditorState, a: &Value, name: &str) -> Result<Value, String> 
         .into_iter().filter(|d|a["category"].as_str().is_none_or(|cat|d.category==cat || d.also_in.iter().any(|x|x==cat)))
         .filter(|d|a["favorites_only"]!=true||browser::favorite(s,&d.key,None))
         .map(|d|json!({"key":d.key,"name":d.name,"category":d.category,"preview_supported":supported(&d.key),"favorite":browser::favorite(s,&d.key,None)})).collect();
-    Ok(json!({"count":rows.len(),"categories":exoalign_shared::effects::CATEGORIES,"effects":rows}))
+    Ok(
+        json!({"count":rows.len(),"categories":exoalight_shared::effects::CATEGORIES,"effects":rows}),
+    )
 }
 
 fn param(d: &EffectDefinition, k: &str, v: &Value) -> Result<(), String> {

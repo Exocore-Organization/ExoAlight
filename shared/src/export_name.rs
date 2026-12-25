@@ -1,4 +1,4 @@
-//! ExoAlign export filename generation based on the behavior reference module.
+//! ExoAlight export filename generation based on the behavior reference module.
 //!
 //! The sanitizer intentionally follows the reference's allow-list, 120-character
 //! and 180-byte caps, and final trimming rules. Random names use the Linux kernel

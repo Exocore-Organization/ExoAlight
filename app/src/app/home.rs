@@ -599,7 +599,7 @@ fn starter(index: usize) -> Project {
         ["First motion", "Sky drift", "Rose orbit", "Golden hour"][index % 4],
         1280,
         720,
-        exoalign_shared::project::FrameRate {
+        exoalight_shared::project::FrameRate {
             numerator: 30,
             denominator: 1,
         },

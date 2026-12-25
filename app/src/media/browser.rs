@@ -8,7 +8,7 @@ use crate::{
     widgets::{self, Icon},
 };
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use exoalign_shared::project::{Clip, MediaKind, MediaRef, Project, Rational, Track, TrackKind};
+use exoalight_shared::project::{Clip, MediaKind, MediaRef, Project, Rational, Track, TrackKind};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -113,7 +113,7 @@ impl Preview {
             "Preview",
             1,
             1,
-            exoalign_shared::project::FrameRate {
+            exoalight_shared::project::FrameRate {
                 numerator: 1000,
                 denominator: 1,
             },

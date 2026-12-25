@@ -792,14 +792,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "exoalign-app"
+name = "exoalight-app"
 version = "0.1.0"
 dependencies = [
  "android-activity",
  "base64",
  "eframe",
- "exoalign-raster",
- "exoalign-shared",
+ "exoalight-raster",
+ "exoalight-shared",
  "image",
  "jni 0.21.1",
  "quick-xml",
@@ -817,7 +817,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "exoalign-raster"
+name = "exoalight-raster"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
@@ -827,7 +827,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "exoalign-shared"
+name = "exoalight-shared"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -835,10 +835,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "exoalign-tools"
+name = "exoalight-tools"
 version = "0.1.0"
 dependencies = [
- "exoalign-shared",
+ "exoalight-shared",
  "serde_json",
 ]
 

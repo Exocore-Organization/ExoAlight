@@ -6,7 +6,7 @@ pub(crate) use device::Decoder as PreviewDecoder;
 
 use crate::state::{EditorState, Layer, LayerKind};
 use eframe::egui;
-use exoalign_shared::project::{MediaKind, MediaRef, TrackKind};
+use exoalight_shared::project::{MediaKind, MediaRef, TrackKind};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,

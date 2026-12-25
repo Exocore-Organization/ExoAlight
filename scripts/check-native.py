@@ -39,7 +39,7 @@ def run_editor(directory):
     software_driver = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
     if software_driver.is_file():
         env["VK_DRIVER_FILES"] = str(software_driver)
-    proc = subprocess.Popen([ROOT / "target/release/exoalign"], cwd=ROOT, env=env)
+    proc = subprocess.Popen([ROOT / "target/release/exoalight"], cwd=ROOT, env=env)
 
     def wait(seconds=1.2):
         screen.sync()

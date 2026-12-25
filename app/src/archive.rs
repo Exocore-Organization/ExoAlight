@@ -2,7 +2,7 @@
 //! saves. A ZIP carries the same typed tree, with shared binary assets stored
 //! once each. Archive names are never used as local paths.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use exoalign_shared::project::{MediaKind, Project};
+use exoalight_shared::project::{MediaKind, Project};
 use quick_xml::{
     events::{BytesStart, Event},
     Reader, XmlVersion,
@@ -817,7 +817,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::state::{Layer, LayerKind};
     use eframe::egui::Color32;
-    use exoalign_shared::project::{FrameRate, MediaRef};
+    use exoalight_shared::project::{FrameRate, MediaRef};
     use serde_json::json;
 
     pub(crate) fn example() -> Project {

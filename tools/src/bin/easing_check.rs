@@ -1,4 +1,4 @@
-use exoalign_shared::easing::{ease, parse_easing};
+use exoalight_shared::easing::{ease, parse_easing};
 use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;

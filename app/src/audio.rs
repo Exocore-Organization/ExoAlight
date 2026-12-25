@@ -8,7 +8,7 @@ mod playback;
 pub(crate) mod render;
 use crate::state::{EditorState, Layer, LayerKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use exoalign_shared::project::{Clip, MediaKind, MediaRef, Project, Rational, Track, TrackKind};
+use exoalight_shared::project::{Clip, MediaKind, MediaRef, Project, Rational, Track, TrackKind};
 pub use playback::Playback;
 use std::io::Cursor;
 use symphonia::core::{

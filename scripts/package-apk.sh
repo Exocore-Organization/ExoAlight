@@ -41,7 +41,7 @@ mkdir -p "$tmp"/{classes,lib/arm64-v8a}
 id=org.exocore.exoalight
 activity="$id.EditorActivity"
 manifest="$tmp/AndroidManifest.xml"
-build=(cargo rustc --locked -p exoalign-app --target aarch64-linux-android --lib --crate-type cdylib)
+build=(cargo rustc --locked -p exoalight-app --target aarch64-linux-android --lib --crate-type cdylib)
 link=()
 if [[ "$variant" == release ]]; then
     id+=.release
@@ -72,7 +72,7 @@ else
     CARGO_PROFILE_DEV_DEBUG=1 "${build[@]}" -- -C debuginfo=2
 fi
 
-so=libexoalign_app.so
+so=libexoalight_app.so
 cp "target/aarch64-linux-android/$variant/$so" "$tmp/lib/arm64-v8a/"
 cd "$tmp"
 if [[ "$variant" == debug ]]; then

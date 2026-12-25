@@ -22,9 +22,9 @@ panic = "abort"
 
 
 # Keep the per-pixel loops fast when running the native editor via cargo run.
-[profile.dev.package.exoalign-raster]
+[profile.dev.package.exoalight-raster]
 opt-level = 3
-[profile.release.package.exoalign-raster]
+[profile.release.package.exoalight-raster]
 opt-level = 3
 
 [profile.dev.package.symphonia-codec-aac]

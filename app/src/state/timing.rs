@@ -2,7 +2,7 @@
 //! in composition frames, converting only at the layer and decoder boundaries.
 use super::{find_layer_mut, EditorSnapshot, EditorState, Layer, LayerKind};
 use crate::audio::SourceClock;
-use exoalign_shared::project::{MediaKind, Project};
+use exoalight_shared::project::{MediaKind, Project};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Edge {

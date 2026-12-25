@@ -5,7 +5,7 @@ use crate::{
     state::{FillMode, Layer, LayerKind},
 };
 use eframe::egui::{self, ColorImage, TextureId};
-use exoalign_shared::project::Effect;
+use exoalight_shared::project::Effect;
 use image::{Rgba, RgbaImage};
 type V = [f32; 3];
 fn dot(a: V, b: V) -> f32 {

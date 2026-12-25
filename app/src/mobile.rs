@@ -346,7 +346,7 @@ mod tests {
     use super::*;
     use crate::state::LayerKind;
     use egui::{Color32, Event};
-    use exoalign_shared::project::{FrameRate, Project};
+    use exoalight_shared::project::{FrameRate, Project};
 
     fn tracks() -> EditorState {
         let mut project = Project::new(
