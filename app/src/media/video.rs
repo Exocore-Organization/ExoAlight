@@ -42,6 +42,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(crate) struct Videos {
+    pub(crate) low_quality: bool,
     active: HashMap<String, Slot>,
 }
 
@@ -267,6 +268,8 @@ impl Videos {
         }
         let limit = if exact {
             s.project.width.max(s.project.height)
+        } else if self.low_quality {
+            512
         } else {
             1024
         };

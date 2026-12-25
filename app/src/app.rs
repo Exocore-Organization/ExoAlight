@@ -2,6 +2,7 @@ mod composition;
 mod connect;
 mod home;
 mod library;
+mod preferences;
 pub(crate) use home::LESSONS;
 pub(crate) use library::cover;
 mod leave;
@@ -2657,6 +2658,7 @@ enum ProjectCardAction {
 }
 
 pub(crate) struct MotionApp {
+    preferences: Option<preferences::Settings>,
     connections: connect::Panel,
     remote: remote::Client,
     feed: home::Feed,
@@ -2692,6 +2694,7 @@ pub(crate) struct MotionApp {
 impl Default for MotionApp {
     fn default() -> Self {
         Self {
+            preferences: None,
             connections: Default::default(),
             remote: Default::default(),
             feed: Default::default(),
@@ -3072,6 +3075,7 @@ impl MotionApp {
             });
         }
         self.composition.tick(state, dt);
+        self.videos.low_quality = self.low_quality_preview;
         let status_message = if self.status.is_empty() {
             state.status.clone().unwrap_or_default()
         } else {
@@ -3805,6 +3809,7 @@ impl eframe::App for MotionApp {
             self.videos.clear();
             self.home_ui(root_ui, &ctx);
         }
+        self.persist_preferences();
         self.sound.update(
             self.editor
                 .as_mut()
@@ -3959,6 +3964,8 @@ pub(crate) fn run_native(
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
             let mut app = Box::<MotionApp>::default();
+            app.load_preferences();
+            app.apply_theme(&cc.egui_ctx);
             app.remote.reused_port = reused_port;
             let port = if owner {
                 crate::server::configured_port().ok()
