@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ExoAlight
+Comment=Edit video and animate motion graphics
+Exec=exoalight
+TryExec=exoalight
+Icon=ExoAlight
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=Animation;Motion;Timeline;Video;
+StartupWMClass=ExoAlight

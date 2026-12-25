@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>ExoAlight</title>
+  <defs>
+    <linearGradient id="night" x2=".85" y2="1">
+      <stop stop-color="#232e50"/><stop offset=".55" stop-color="#111832"/><stop offset="1" stop-color="#0a1025"/>
+    </linearGradient>
+    <linearGradient id="rise" gradientUnits="userSpaceOnUse" x1="87" y1="393" x2="368" y2="232">
+      <stop stop-color="#b9a5ff"/><stop offset=".44" stop-color="#8370ff"/><stop offset="1" stop-color="#4266ff"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="295" y1="344" x2="366" y2="247">
+      <stop stop-color="#3624b2"/><stop offset="1" stop-color="#4286ff"/>
+    </linearGradient>
+    <linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="110" y1="135" x2="404" y2="276">
+      <stop stop-color="#98ffe0"/><stop offset=".4" stop-color="#28ffc5"/><stop offset="1" stop-color="#04cbf8"/>
+    </linearGradient>
+    <linearGradient id="flash" x2="1" y2=".4">
+      <stop stop-color="#0ae9eb"/><stop offset="1" stop-color="#c4fff1"/>
+    </linearGradient>
+  </defs>
+  <rect id="tile" width="512" height="512" rx="117" fill="url(#night)"/>
+  <g id="mark">
+    <path fill="url(#rise)" d="M83 391 121 331Q130 317 150 317H211L358 228 406 277 233 379Q213 391 189 391Z"/>
+    <path fill="url(#fold)" d="M211 317C276 317 308 335 339 316L406 277 358 228Z"/>
+    <path fill="url(#beam)" d="M115 195 153 135Q162 121 182 121H211Q232 121 252 134L402 226Q442 251 406 277L330 321Q351 294 320 275L193 197Q190 195 182 195Z"/>
+    <path fill="url(#flash)" d="M66 289 101 234Q110 220 129 220H181L239 256 193 284Q185 289 174 289Z"/>
+  </g>
+</svg>
