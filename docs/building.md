@@ -13,8 +13,8 @@ for an optimized desktop build.
 
 ## Packages
 
-Build outputs go under `target/dist/`. None of the scripts installs the package on
-your device or publishes it.
+Build outputs go under `target/dist/`. Building a package leaves it on your
+machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 - Debian 13 on amd64. Run `scripts/package-deb.sh` with the Rust build dependencies,
   dpkg-dev and xz-utils. Install the result with
@@ -28,6 +28,35 @@ your device or publishes it.
   imports files into the app. The two project libraries are independent.
   Export a ZIP before clearing data or uninstalling either app. Mobile video
   operations that depend on desktop FFmpeg still need Android codec support.
+
+## Publish to GitHub Releases
+
+Run `bash scripts/release.sh --dry-run` on Linux to check the files and
+generate `target/dist/SHA256SUMS` offline. Review the list carefully. It
+includes **every APK and DEB** in that folder, including debug builds and
+older Debian revisions. The publisher also includes `APK-SHA256SUMS` when
+present. Git backups and unrelated files stay local.
+
+To attach the listed files to the existing ExoAlight release, run
+
+```sh
+bash scripts/release.sh
+```
+
+The script uses Bash, curl, jq, unzip, dpkg-deb and sha256sum. It reads
+`GH_TOKEN`, `GITHUB_TOKEN` or the active GitHub CLI login. Otherwise it
+prompts for a token without displaying it. Give the token **Contents**
+read and write access to this repository. SSH for Git pushes is separate.
+
+The version in `app/Cargo.toml` selects the release, for example `v0.1.0`.
+The upload leaves the tag, source archives and release notes unchanged.
+For a new version, publish its tag and release on GitHub first.
+
+Rerunning skips files that already have the same SHA-256 digest on GitHub. If a filename already exists with
+different contents, review it before running `bash scripts/release.sh --replace`.
+The script uploads and verifies each replacement before swapping the names.
+If interrupted, inspect any `.pending-` or `.previous-` files on the release
+before retrying.
 
 ## Android builds
 
