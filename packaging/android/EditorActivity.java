@@ -85,7 +85,6 @@ public final class EditorActivity extends NativeActivity {
     private final AtomicReference<Choice> pending = new AtomicReference<>();
     private static final int REQUEST = 81;
     private static final int NOTIFICATIONS = 82;
-    private static final int MEDIA = 83;
     private static native void keepAliveStopped(boolean stopTunnel);
     // Accessed only on the main looper. Never restart the service after a task stop.
     private static boolean requested;
@@ -109,7 +108,6 @@ public final class EditorActivity extends NativeActivity {
         bind(true);
         super.onCreate(saved);
         configureSafeArea();
-        requestMediaPermission();
     }
 
     @Override protected void onDestroy() {
@@ -149,21 +147,6 @@ public final class EditorActivity extends NativeActivity {
         stopService(new Intent(this, McpService.class));
     }
 
-    private void requestMediaPermission() {
-        try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                String[] perms = new String[]{Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO};
-                boolean need = false;
-                for (String p : perms) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) { need = true; break; }
-                if (need) requestPermissions(perms, MEDIA);
-            } else if (Build.VERSION.SDK_INT >= 23) {
-                if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, MEDIA);
-                }
-            }
-        } catch (RuntimeException ignored) {}
-    }
-
     private void startKeepAlive() {
         if (!resumed || askingPermission || McpService.running) return;
         try {
@@ -183,7 +166,6 @@ public final class EditorActivity extends NativeActivity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
-        if (code == MEDIA) return;
         if (code != NOTIFICATIONS) return;
         askingPermission = false;
         if (!requested) return;

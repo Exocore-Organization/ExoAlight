@@ -132,6 +132,8 @@ pub fn rail(ui: &mut egui::Ui, state: &mut EditorState, side: Rect) {
                     let h = side.height().max(196.);
                     let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(side.width(), h));
                     ui.set_min_size(rect.size());
+                    // Keep the four tool cells at their established positions so
+                    // muscle memory and the responsive UI tests stay stable.
                     let step = ((h - 8.) / 7.).min(33.);
                     let zoom = Rect::from_min_max(
                         rect.left_bottom() + Vec2::new(4., -3. * step - 4.),
@@ -177,69 +179,149 @@ pub fn rail(ui: &mut egui::Ui, state: &mut EditorState, side: Rect) {
                     ) {
                         state.camera_view = !state.camera_view;
                     }
-                    // Preview quality cycle
-                    let q_label = if state.preview_quality < 0.0 { "Auto" } else if state.preview_quality >= 0.99 { "Full" } else if state.preview_quality >= 0.74 { "3/4" } else if state.preview_quality >= 0.49 { "1/2" } else { "1/4" };
-                    let q_center = rect.center_top() + Vec2::Y * ((4.5) * stride);
-                    let q_cell = Rect::from_center_size(q_center, Vec2::new(side.width(), stride * 0.8));
-                    let q_res = ui.interact(q_cell, ui.make_persistent_id("preview-quality"), Sense::click());
-                    if q_res.hovered() { ui.painter().rect_filled(q_cell.shrink(2.), 5., p.card); }
-                    ui.painter().text(q_center, Align2::CENTER_CENTER, q_label, theme::font_semibold(10.), if q_res.hovered(){p.accent}else{p.text});
-                    if q_res.on_hover_text("Preview quality: Auto/Full/3/4/1/2/1/4").clicked() {
-                        state.preview_quality = if state.preview_quality < 0.0 { 1.0 }
-                            else if state.preview_quality >= 0.99 { 0.75 }
-                            else if state.preview_quality >= 0.74 { 0.5 }
-                            else if state.preview_quality >= 0.49 { 0.25 }
-                            else { -1.0 };
-                        let name = if state.preview_quality < 0.0 {"Auto"} else if state.preview_quality >= 0.99 {"Full"} else if state.preview_quality >= 0.74 {"3/4"} else if state.preview_quality >= 0.49 {"1/2"} else {"1/4"};
+
+                    // The bottom block has three fixed rows: preview quality +
+                    // motion blur, zoom in/out, and the zoom percentage reset.
+                    // Every hit target owns its own row so controls never overlap.
+                    ui.painter().rect_filled(zoom, 4., p.panel);
+                    let row_top = |row: f32| zoom.top() + row * step;
+                    let half_left = Rect::from_min_max(
+                        zoom.min + Vec2::new(1., 1.),
+                        Pos2::new(zoom.center().x, row_top(1.) - 1.),
+                    );
+                    let half_right = Rect::from_min_max(
+                        Pos2::new(zoom.center().x, zoom.top() + 1.),
+                        Pos2::new(zoom.right() - 1., row_top(1.) - 1.),
+                    );
+
+                    // Preview quality cycle: Auto -> Full -> 3/4 -> 1/2 -> 1/4.
+                    let q_label = crate::state::preview_quality_name(state.preview_quality);
+                    let q_res = ui.interact(
+                        half_left,
+                        ui.make_persistent_id("preview-quality"),
+                        Sense::click(),
+                    );
+                    if q_res.hovered() {
+                        ui.painter().rect_filled(half_left, 3., p.card);
+                    }
+                    ui.painter().text(
+                        half_left.center(),
+                        Align2::CENTER_CENTER,
+                        q_label,
+                        theme::font_semibold(8.5),
+                        if q_res.hovered() { p.accent } else { p.text },
+                    );
+                    if q_res
+                        .on_hover_text(
+                            "Preview quality: Auto / Full / 3/4 / 1/2 / 1/4\nAuto uses 1/2 while playing and Full when paused.",
+                        )
+                        .clicked()
+                    {
+                        state.preview_quality =
+                            crate::state::next_preview_quality(state.preview_quality);
+                        let name = crate::state::preview_quality_name(state.preview_quality);
                         state.status = Some(format!("Preview quality: {name}"));
                     }
-                    // Pre-render
-                    let pr_center = rect.center_top() + Vec2::Y * ((5.3) * stride);
-                    let pr_cell = Rect::from_center_size(pr_center, Vec2::new(side.width(), stride * 0.8));
-                    let pr_res = ui.interact(pr_cell, ui.make_persistent_id("prerender"), Sense::click());
-                    if pr_res.hovered() { ui.painter().rect_filled(pr_cell.shrink(2.), 5., p.card); }
-                    ui.painter().text(pr_center, Align2::CENTER_CENTER, "PR", theme::font_semibold(10.), if state.preview_cache_frames.len() > 1 { egui::Color32::from_rgb(80,210,120) } else { p.text });
-                    if pr_res.on_hover_text("Pre-render preview (RAM cache)").clicked() {
-                        state.prerender_requested = true;
-                    }
-                    // Motion blur toggle
-                    let mb_center = rect.center_top() + Vec2::Y * ((6.1) * stride);
-                    let mb_cell = Rect::from_center_size(mb_center, Vec2::new(side.width(), stride * 0.8));
-                    let mb_res = ui.interact(mb_cell, ui.make_persistent_id("motion-blur"), Sense::click());
-                    if mb_res.hovered() { ui.painter().rect_filled(mb_cell.shrink(2.), 5., p.card); }
+
+                    // Motion blur toggle (rendered previews and frame exports).
                     let mb_on = state.motion_blur_samples > 1;
-                    ui.painter().text(mb_center, Align2::CENTER_CENTER, "MB", theme::font_semibold(10.), if mb_on { p.accent } else { p.text });
-                    if mb_res.on_hover_text("Motion blur (export/preview render)").clicked() {
-                        state.motion_blur_samples = if mb_on { 1 } else { 6 };
-                        state.project.metadata.insert("exoalign.motion_blur_samples".into(), serde_json::json!(state.motion_blur_samples));
-                        state.status = Some(if mb_on { "Motion blur off".into() } else { "Motion blur on (6 samples)".into() });
+                    let mb_res = ui.interact(
+                        half_right,
+                        ui.make_persistent_id("motion-blur"),
+                        Sense::click(),
+                    );
+                    if mb_res.hovered() {
+                        ui.painter().rect_filled(half_right, 3., p.card);
                     }
-                    ui.painter().rect_filled(zoom, 4., p.panel);
-                    for (i, (label, title)) in [
-                        ("+".to_owned(), "Zoom in"),
-                        (format!("{}%", state.zoom_pct), "Reset zoom"),
-                        ("−".to_owned(), "Zoom out"),
-                    ]
-                    .into_iter()
-                    .enumerate()
+                    ui.painter().text(
+                        half_right.center(),
+                        Align2::CENTER_CENTER,
+                        "MB",
+                        theme::font_semibold(9.),
+                        if mb_on {
+                            p.accent
+                        } else if mb_res.hovered() {
+                            p.accent
+                        } else {
+                            p.text_muted
+                        },
+                    );
+                    if mb_res
+                        .on_hover_text(
+                            "Motion blur: averages 6 subframe samples in rendered previews and exports (live canvas shows the current frame)",
+                        )
+                        .clicked()
                     {
-                        let center = zoom.center_top() + Vec2::Y * ((i as f32 + 0.5) * step);
-                        let cell = Rect::from_center_size(center, Vec2::new(side.width(), step));
-                        let res = ui.interact(cell, ui.make_persistent_id(title), Sense::click());
+                        let samples = if mb_on {
+                            1
+                        } else {
+                            crate::state::DEFAULT_MOTION_BLUR_SAMPLES
+                        };
+                        state.set_motion_blur_samples(samples);
+                        state.status = Some(if mb_on {
+                            "Motion blur off".into()
+                        } else {
+                            format!("Motion blur on ({samples} samples)")
+                        });
+                    }
+
+                    let plus = Rect::from_min_max(
+                        zoom.min + Vec2::new(1., step + 1.),
+                        Pos2::new(zoom.center().x, row_top(2.) - 1.),
+                    );
+                    let minus = Rect::from_min_max(
+                        Pos2::new(zoom.center().x, row_top(1.) + 1.),
+                        Pos2::new(zoom.right() - 1., row_top(2.) - 1.),
+                    );
+                    for (target, label, title, delta) in [
+                        (plus, "+", "Zoom in", 10i16),
+                        (minus, "−", "Zoom out", -10i16),
+                    ] {
+                        let res = ui.interact(
+                            target,
+                            ui.make_persistent_id(title),
+                            Sense::click(),
+                        );
+                        if res.hovered() {
+                            ui.painter().rect_filled(target, 3., p.card);
+                        }
                         ui.painter().text(
-                            center,
+                            target.center(),
                             Align2::CENTER_CENTER,
                             label,
-                            theme::font_regular(if i == 1 { 10. } else { 17. }),
+                            theme::font_regular(16.),
                             if res.hovered() { p.accent } else { p.text },
                         );
                         if res.on_hover_text(title).clicked() {
-                            state.zoom_pct = match i {
-                                0 => (state.zoom_pct + 10).min(300),
-                                1 => 100,
-                                _ => state.zoom_pct.saturating_sub(10).max(40),
-                            };
+                            if delta > 0 {
+                                state.zoom_pct = (state.zoom_pct + 10).min(300);
+                            } else {
+                                state.zoom_pct = state.zoom_pct.saturating_sub(10).max(40);
+                            }
                         }
+                    }
+                    let reset = Rect::from_min_max(
+                        Pos2::new(zoom.left() + 1., row_top(2.) + 1.),
+                        Pos2::new(zoom.right() - 1., zoom.bottom() - 1.),
+                    );
+                    let reset_res = ui.interact(
+                        reset,
+                        ui.make_persistent_id("Reset zoom"),
+                        Sense::click(),
+                    );
+                    if reset_res.hovered() {
+                        ui.painter().rect_filled(reset, 3., p.card);
+                    }
+                    let zoom_label = format!("{}%", state.zoom_pct);
+                    ui.painter().text(
+                        reset.center(),
+                        Align2::CENTER_CENTER,
+                        zoom_label,
+                        theme::font_regular(if state.zoom_pct >= 100 { 9. } else { 10. }),
+                        if reset_res.hovered() { p.accent } else { p.text },
+                    );
+                    if reset_res.on_hover_text("Reset zoom").clicked() {
+                        state.zoom_pct = 100;
                     }
                 });
         },

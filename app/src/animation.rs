@@ -156,11 +156,13 @@ impl Layer {
             if applies(Channel::Y) {
                 key.position[1] = self.position[1];
             }
-            // Keep rotation components together to avoid X/Y getting stuck/reset.
-            let is_rot = matches!(channel, Channel::Rotation | Channel::RotationX | Channel::RotationY | Channel::All);
-            if is_rot && (applies(Channel::Rotation) || applies(Channel::RotationX) || applies(Channel::RotationY) || channel == Channel::All) {
+            if applies(Channel::Rotation) {
                 key.rotation = self.rotation;
+            }
+            if applies(Channel::RotationX) {
                 key.rotation_x = self.rotation_x;
+            }
+            if applies(Channel::RotationY) {
                 key.rotation_y = self.rotation_y;
             }
             if applies(Channel::Z) {
@@ -192,7 +194,14 @@ pub fn track_picker(ui: &mut egui::Ui, state: &mut EditorState) {
             }
             state.transform_channel = c;
             state.transform_subtab = match c {
-                Channel::Rotation => crate::state::TransformSubTab::Rotation,
+                Channel::Rotation | Channel::RotationX | Channel::RotationY => {
+                    state.rotation_axis = match c {
+                        Channel::RotationX => 0,
+                        Channel::RotationY => 1,
+                        _ => 2,
+                    };
+                    crate::state::TransformSubTab::Rotation
+                }
                 Channel::Scale => crate::state::TransformSubTab::Scale,
                 Channel::Skew => crate::state::TransformSubTab::Skew,
                 _ => crate::state::TransformSubTab::Position,
@@ -537,5 +546,93 @@ mod tests {
         assert_eq!(s.layers[0].position[0], 0.9);
         s.seek(4.);
         assert_eq!(s.layers[0].z, 900.);
+    }
+
+    #[test]
+    fn rotation_axis_channels_key_and_sample_independently() {
+        let mut p = Project::new(
+            "rotation",
+            "Rotation",
+            720,
+            720,
+            FrameRate {
+                numerator: 60,
+                denominator: 1,
+            },
+        );
+        p.duration_frames = 300;
+        let mut s = EditorState::new(p, None);
+        s.add_layer(LayerKind::Shape, "Box", "Rectangle", Color32::WHITE);
+        {
+            let l = s.selected_mut().unwrap();
+            l.rotation = 10.;
+            l.rotation_x = 0.;
+            l.rotation_y = 0.;
+        }
+        s.transform_channel = Channel::All;
+        inspector::keyframe(&mut s);
+        s.transform_channel = Channel::RotationX;
+        inspector::keyframe(&mut s);
+        s.transform_channel = Channel::RotationY;
+        inspector::keyframe(&mut s);
+
+        s.transform_channel = Channel::RotationX;
+        s.seek(2.);
+        {
+            let l = s.selected_mut().unwrap();
+            l.rotation_x = 40.;
+            l.rotation = 99.;
+            l.rotation_y = 77.;
+        }
+        inspector::keyframe(&mut s);
+        s.transform_channel = Channel::RotationY;
+        {
+            let l = s.selected_mut().unwrap();
+            l.rotation_y = 30.;
+        }
+        inspector::keyframe(&mut s);
+
+        // Sampling combines the combined track with independent X and Y
+        // tracks without overwriting the unrelated rotation fields.
+        s.seek(2.);
+        let layer = s.selected().unwrap();
+        assert_eq!(layer.rotation, 10.);
+        assert_eq!(layer.rotation_x, 40.);
+        assert_eq!(layer.rotation_y, 30.);
+        s.seek(1.);
+        let layer = s.selected().unwrap();
+        assert_eq!(layer.rotation, 10.);
+        assert!((layer.rotation_x - 20.).abs() < 0.001);
+        assert!((layer.rotation_y - 15.).abs() < 0.001);
+
+        // Editing while parked on a RotX key updates only that channel's
+        // stored value, leaving its unused fields untouched.
+        let mut layer = s.layers.remove(0);
+        layer.rotation_x = 55.;
+        layer.rotation_y = 33.;
+        layer.rotation = 123.;
+        layer.update_pose_keys(2., 0.5 / 60.);
+        let key = layer
+            .transform_keyframes
+            .iter()
+            .find(|k| k.channel == Channel::RotationX && (k.time_sec - 2.).abs() < 0.001)
+            .unwrap();
+        assert_eq!(key.rotation_x, 55.);
+        assert_eq!(key.rotation_y, 77.);
+        assert_eq!(key.rotation, 99.);
+
+        s.layers.push(layer);
+        s.sync_project().unwrap();
+        let mut reopened = EditorState::new(
+            serde_json::from_slice(&serde_json::to_vec(&s.project).unwrap()).unwrap(),
+            None,
+        );
+        reopened.seek(1.);
+        let layer = &reopened.layers[0];
+        assert_eq!(layer.rotation, 10.);
+        assert!((layer.rotation_x - 27.5).abs() < 0.001);
+        // The RotY key at the same time was also edited to 33; its own track
+        // interpolates from 0 to 33 while the unrelated RotX stored fields stay.
+        assert!((layer.rotation_y - 16.5).abs() < 0.001);
     }
 }

@@ -69,6 +69,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         false,
         &state.image_previews,
         &rig,
+        state.effective_preview_scale(),
     );
 
     let drawing_mode = state.tab == crate::state::InspectorTab::Drawing;
@@ -409,6 +410,7 @@ fn draw_art(
     previews: &std::collections::HashMap<String, (egui::TextureHandle, [u32; 2])>,
     time: f32,
     rig: &crate::rig::Frame,
+    preview_scale: f32,
 ) {
     let fps = rig.fps;
     let size = stage.size() * Vec2::from(layer.scale).abs();
@@ -469,12 +471,13 @@ fn draw_art(
                     }
                 }
                 if pixels || radius >= 0.5 {
-                    crate::export::raster_effects(
+                    crate::export::raster_effects_scaled(
                         painter.ctx(),
                         mesh,
                         radius,
                         &layer.id,
                         Some((layer, elapsed * fps)),
+                        preview_scale,
                     )
                 } else {
                     mesh
@@ -494,6 +497,7 @@ pub(crate) fn draw_layer_tree(
     camera_view: bool,
     previews: &std::collections::HashMap<String, (egui::TextureHandle, [u32; 2])>,
     rig: &crate::rig::Frame,
+    preview_scale: f32,
 ) {
     use crate::state::GroupMode;
     for layer in layers.iter().rev() {
@@ -528,12 +532,12 @@ pub(crate) fn draw_layer_tree(
                 painter
             };
             if layer.skew_x == 0.0 && layer.skew_y == 0.0 && !rig.active(&layer.id) {
-                draw_art(painter, stage, layer, previews, playhead_sec, rig);
+                draw_art(painter, stage, layer, previews, playhead_sec, rig, preview_scale);
             } else {
                 let center = layer_bounds(stage, layer).center();
                 mesh_pass(
                     painter,
-                    || draw_art(painter, stage, layer, previews, playhead_sec, rig),
+                    || draw_art(painter, stage, layer, previews, playhead_sec, rig, preview_scale),
                     |mut mesh| {
                         for vertex in &mut mesh.vertices {
                             vertex.pos =
@@ -556,6 +560,7 @@ pub(crate) fn draw_layer_tree(
                 camera_view,
                 previews,
                 rig,
+                preview_scale,
             );
             continue;
         }
@@ -574,6 +579,7 @@ pub(crate) fn draw_layer_tree(
                     camera_view,
                     previews,
                     rig,
+                    preview_scale,
                 );
             }
             continue;
@@ -589,6 +595,7 @@ pub(crate) fn draw_layer_tree(
                     camera_view,
                     previews,
                     rig,
+                    preview_scale,
                 )
             },
             |mesh| clip_mesh(mesh, stage, stencil, &mask, exclude, rig),
@@ -3090,7 +3097,7 @@ fn export_svg_layers(
             continue;
         }
         if rig.active(&layer.id) {
-            let [a, b, c, d, e, f] = rig.get(&layer.id).0;
+            let [a, b, c, d, e, f] = rig.get(&layer.id).approx_affine().0;
             write!(svg, r#"<g transform="matrix({a} {b} {c} {d} {e} {f})">"#).unwrap();
         }
         let x = layer.position[0] * width;

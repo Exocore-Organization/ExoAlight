@@ -1,5 +1,6 @@
 #!/bin/bash
-# ARM64 Android packages. Builds the same egui renderer, without a WebView.
+# Android packages for ARM64 (with cloudflared) and local-only ARMv7.
+# Builds the same egui renderer without a WebView.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -33,6 +34,10 @@ if [[ "$variant" == both ]]; then
     bash scripts/package-apk.sh --debug --"$abi"
     exit 0
 fi
+if [[ "$abi" != arm64 ]]; then
+    echo 'Skipping cloudflared bundle for 32-bit build (arm64 bundle not compatible); using local-only packaging.' >&2
+    export EXOALIGHT_LOCAL_ONLY=1
+fi
 sdk="$ANDROID_HOME"
 ndk="$ANDROID_NDK_HOME"
 tools="$sdk/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
@@ -47,7 +52,8 @@ export CXX_armv7_linux_androideabi="$CC_armv7_linux_androideabi++"
 export AR_armv7_linux_androideabi="$llvm/llvm-ar"
 export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_armv7_linux_androideabi"
 export CARGO_TARGET_DIR="$root/target"
-for tool in "$platform" "$tools"/{aapt2,d8,zipalign,apksigner} "$CC_aarch64_linux_android"; do
+clang="$llvm/$clang_target"
+for tool in "$platform" "$tools"/{aapt2,d8,zipalign,apksigner} "$clang"; do
     [[ -f "$tool" ]] || { echo "Missing $tool" >&2; exit 1; }
 done
 out="$root/target/dist"
@@ -57,7 +63,7 @@ mkdir -p "$out"
 tmp=$(mktemp -d "$root/target/apk.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{classes,lib/$android_abi}
-if [[ "$abi" == arm64 ]]; then bash scripts/cloudflared.sh android "$tmp"; else echo 'Skipping cloudflared bundle for 32-bit build (arm64 bundle not compatible); using local-only packaging.'; export EXOALIGHT_LOCAL_ONLY=1; fi
+if [[ "$abi" == arm64 ]]; then bash scripts/cloudflared.sh android "$tmp"; fi
 # Keep the original test ID updatable, including its app-specific storage.
 id=org.exocore.exoalight
 activity="$id.EditorActivity"
@@ -113,7 +119,11 @@ if [[ ${EXOALIGHT_LOCAL_ONLY:-0} != 1 ]]; then
 fi
 zip -q base.apk "${payload[@]}"
 "$tools/zipalign" -P 16 -f 4 base.apk aligned.apk
-apk="$tmp/ExoAlight-${abi}-$variant.apk"
+if [[ "$abi" == armv7 ]]; then
+    apk="$tmp/ExoAlight.apk"
+else
+    apk="$tmp/ExoAlight-${abi}-$variant.apk"
+fi
 # The SDK wrapper prepends one dash to -J arguments. Scope native access to apksigner.
 signer=("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED)
 "${signer[@]}" sign "${signing[@]}" --out "$apk" aligned.apk
@@ -143,7 +153,7 @@ mv "$apk" "$out/"
 # Keep the manifest current even when rebuilding just one variant.
 (
     cd "$out"
-    for file in ExoAlight-arm64-{debug,release}.apk ExoAlight-armv7-{debug,release}.apk; do
+    for file in ExoAlight-arm64-{debug,release}.apk ExoAlight.apk; do
         if [[ -f "$file" ]]; then sha256sum "$file"; fi
     done
 ) > "$tmp/APK-SHA256SUMS"

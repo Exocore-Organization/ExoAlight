@@ -14,6 +14,77 @@ pub(crate) fn bundled_catalog() -> Result<&'static EffectCatalog, String> {
     CATALOG.as_ref().map_err(Clone::clone)
 }
 
+pub(crate) const PREVIEW_QUALITY_AUTO: f32 = -1.0;
+
+/// Convert the saved preview-quality preset to an actual render scale. Auto
+/// uses a lighter scale while playing and full quality when paused.
+pub(crate) fn preview_quality_scale(setting: f32, playing: bool) -> f32 {
+    if setting.is_nan() || setting < 0.0 {
+        if playing { 0.5 } else { 1.0 }
+    } else if setting >= 0.99 {
+        1.0
+    } else if setting >= 0.74 {
+        0.75
+    } else if setting >= 0.49 {
+        0.5
+    } else {
+        0.25
+    }
+}
+
+pub(crate) fn preview_quality_name(setting: f32) -> &'static str {
+    if setting.is_nan() || setting < 0.0 {
+        "Auto"
+    } else if setting >= 0.99 {
+        "Full"
+    } else if setting >= 0.74 {
+        "3/4"
+    } else if setting >= 0.49 {
+        "1/2"
+    } else {
+        "1/4"
+    }
+}
+
+pub(crate) fn next_preview_quality(setting: f32) -> f32 {
+    if setting.is_nan() || setting < 0.0 {
+        1.0
+    } else if setting >= 0.99 {
+        0.75
+    } else if setting >= 0.74 {
+        0.5
+    } else if setting >= 0.49 {
+        0.25
+    } else {
+        PREVIEW_QUALITY_AUTO
+    }
+}
+
+pub(crate) const MOTION_BLUR_METADATA_KEY: &str = "exoalign.motion_blur_samples";
+pub(crate) const DEFAULT_MOTION_BLUR_SAMPLES: u8 = 6;
+pub(crate) const MAX_MOTION_BLUR_SAMPLES: u8 = 16;
+
+/// Read the project motion-blur sample count. Missing, malformed, zero and
+/// oversized values are clamped to a usable range shared by preview and export.
+pub(crate) fn motion_blur_samples_from_metadata(
+    metadata: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> u8 {
+    let value = metadata.get(MOTION_BLUR_METADATA_KEY);
+    let Some(value) = value else { return 1 };
+    let samples = if let Some(n) = value.as_u64() {
+        n.min(u64::from(MAX_MOTION_BLUR_SAMPLES)) as u8
+    } else if let Some(f) = value.as_f64() {
+        if !f.is_finite() || f < 1. {
+            1
+        } else {
+            f.round().min(f64::from(MAX_MOTION_BLUR_SAMPLES)) as u8
+        }
+    } else {
+        1
+    };
+    samples.max(1)
+}
+
 pub(crate) const LAYERS_METADATA_KEY: &str = "exoalign.editor.layers";
 const MARKERS_METADATA_KEY: &str = "exoalign.editor.markers";
 pub(crate) const PLAYHEAD_METADATA_KEY: &str = "exoalign.editor.playhead_frame";
@@ -91,6 +162,10 @@ pub struct Layer {
     pub(crate) binding: Option<crate::rig::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pivot: Option<crate::rig::Pivot>,
+    /// Tilt inherited from a group that was ungrouped. Kept outside local
+    /// affine transforms so ungrouping stays visually exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) baked_tilt: Option<crate::rig::Projective>,
     #[serde(default)]
     pub group_mode: GroupMode,
     #[serde(default)]
@@ -669,6 +744,9 @@ impl Layer {
         self.position = [(x0 + x1) * 0.5, (y0 + y1) * 0.5];
         self.scale = [(x1 - x0).max(0.001), (y1 - y0).max(0.001)];
         self.rotation = 0.;
+        // Keep 3D tilt: it is evaluated by the rig on descendants and is not
+        // baked into children by transform_contents, so resetting would make
+        // the tilt disappear when leaving group editing.
         self.z = 0.;
         self.skew_x = 0.;
         self.skew_y = 0.;
@@ -945,6 +1023,7 @@ impl Layer {
             is_group: kind == LayerKind::Group,
             binding: None,
             pivot: None,
+            baked_tilt: None,
             group_mode: GroupMode::Normal,
             children: Vec::new(),
             visible: true,
@@ -1170,9 +1249,6 @@ pub struct EditorState {
     pub effect_detail: Option<String>,
     pub effect_guide: bool,
     pub preview_quality: f32,
-    pub preview_cache_frames: std::collections::BTreeSet<u64>,
-    pub preview_cache_generation: u64,
-    pub prerender_requested: bool,
     pub motion_blur_samples: u8,
     pub timeline_zoom: f32,
     pub effect_favorites_only: bool,
@@ -1201,6 +1277,8 @@ pub struct EditorState {
     pub transform_channel: crate::animation::Channel,
     pub curve_clipboard: Option<crate::animation::Curve>,
     pub transform_subtab: TransformSubTab,
+    /// Selected 3D rotation axis in the inspector: 0 = X, 1 = Y, 2 = Z.
+    pub rotation_axis: u8,
     pub transform_curve_open: bool,
     pub key_selection: Option<crate::key_editor::KeySelection>,
     pub shape_curve_open: bool,
@@ -1308,6 +1386,7 @@ impl EditorState {
                 None
             }
         };
+        let motion_blur_samples = motion_blur_samples_from_metadata(&project.metadata);
         Self {
             project,
             project_path,
@@ -1345,10 +1424,7 @@ impl EditorState {
             effect_detail: None,
             effect_guide: false,
             preview_quality: -1.0,
-            preview_cache_frames: std::collections::BTreeSet::new(),
-            preview_cache_generation: 0,
-            prerender_requested: false,
-            motion_blur_samples: 1,
+            motion_blur_samples,
             timeline_zoom: 1.0,
             effect_favorites_only: false,
             effect_search: String::new(),
@@ -1375,6 +1451,7 @@ impl EditorState {
             transform_channel: Default::default(),
             curve_clipboard: None,
             transform_subtab: TransformSubTab::Position,
+            rotation_axis: 2,
             transform_curve_open: false,
             key_selection: None,
             shape_curve_open: false,
@@ -1472,6 +1549,7 @@ impl EditorState {
             next.add_tab = self.add_tab;
             next.transform_subtab = self.transform_subtab;
             next.transform_channel = self.transform_channel;
+            next.rotation_axis = self.rotation_axis;
             next.effect_detail = self.effect_detail.take();
             next.effect_search = std::mem::take(&mut self.effect_search);
             next.effect_browser_category = self.effect_browser_category.take();
@@ -1559,12 +1637,6 @@ impl EditorState {
         }
         self.undo_stack.push(snapshot);
         self.redo_stack.clear();
-        self.invalidate_preview_cache();
-    }
-
-    pub fn invalidate_preview_cache(&mut self) {
-        self.preview_cache_frames.clear();
-        self.preview_cache_generation = self.preview_cache_generation.wrapping_add(1);
     }
 
     fn restore_composition(&mut self, snapshot: &EditorSnapshot) {
@@ -1601,7 +1673,6 @@ impl EditorState {
             self.fog,
         ) = snapshot.camera;
         self.restore_composition(&snapshot);
-        self.invalidate_preview_cache();
         self.playhead_sec = self.playhead_sec.min(self.duration_sec);
         self.fog_settings = snapshot.fog_settings;
         self.viewport_drag = None;
@@ -1654,7 +1725,6 @@ impl EditorState {
             self.fog,
         ) = snapshot.camera;
         self.restore_composition(&snapshot);
-        self.invalidate_preview_cache();
         self.playhead_sec = self.playhead_sec.min(self.duration_sec);
         self.fog_settings = snapshot.fog_settings;
         self.viewport_drag = None;
@@ -2043,6 +2113,8 @@ impl EditorState {
         };
         self.record_history();
         let mut group = self.active_layers_mut().remove(index);
+        let size = [self.project.width as f32, self.project.height as f32];
+        crate::rig::bake_ungrouped_tilt(&mut group, size, self.camera_distance.max(1.));
         let ids = group
             .children
             .iter()
@@ -2605,6 +2677,20 @@ impl EditorState {
         self.status = Some("Layer split at playhead".into());
     }
 
+    pub(crate) fn effective_preview_scale(&self) -> f32 {
+        preview_quality_scale(self.preview_quality, self.playing)
+    }
+
+    pub(crate) fn set_motion_blur_samples(&mut self, samples: u8) {
+        let samples = samples.clamp(1, MAX_MOTION_BLUR_SAMPLES);
+        self.motion_blur_samples = samples;
+        self.project.metadata.insert(
+            MOTION_BLUR_METADATA_KEY.into(),
+            serde_json::json!(samples),
+        );
+        self.dirty = true;
+    }
+
     pub fn sync_project(&mut self) -> Result<(), String> {
         let layers = serde_json::to_value(&self.layers).map_err(|error| error.to_string())?;
         self.sync_project_with_layers(layers)
@@ -2617,6 +2703,10 @@ impl EditorState {
         if self.damaged_layers {
             return Err("An unreadable layer list prevents a safe save. The original project was left intact.".into());
         }
+        self.project.metadata.insert(
+            MOTION_BLUR_METADATA_KEY.into(),
+            serde_json::json!(self.motion_blur_samples.clamp(1, MAX_MOTION_BLUR_SAMPLES)),
+        );
         self.project.metadata.insert(
             FOG_METADATA_KEY.into(),
             serde_json::json!(self.fog_settings),
@@ -3539,5 +3629,81 @@ mod tests {
             }]
         );
         assert_eq!(decoded.border_shadow_easing, BorderShadowEasing::EaseInOut);
+    }
+
+    #[test]
+    fn preview_quality_presets_map_to_distinct_render_scales_and_cycle() {
+        assert_eq!(preview_quality_name(PREVIEW_QUALITY_AUTO), "Auto");
+        assert_eq!(preview_quality_scale(PREVIEW_QUALITY_AUTO, true), 0.5);
+        assert_eq!(preview_quality_scale(PREVIEW_QUALITY_AUTO, false), 1.0);
+        assert_eq!(preview_quality_scale(f32::NAN, true), 0.5);
+        for (setting, name, scale) in [
+            (1.0, "Full", 1.0),
+            (0.75, "3/4", 0.75),
+            (0.5, "1/2", 0.5),
+            (0.25, "1/4", 0.25),
+        ] {
+            assert_eq!(preview_quality_name(setting), name);
+            assert_eq!(preview_quality_scale(setting, true), scale);
+            assert_eq!(preview_quality_scale(setting, false), scale);
+        }
+        let mut quality = PREVIEW_QUALITY_AUTO;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            quality = next_preview_quality(quality);
+            seen.push(quality);
+        }
+        assert_eq!(seen, vec![1.0, 0.75, 0.5, 0.25, PREVIEW_QUALITY_AUTO]);
+        assert_eq!(next_preview_quality(PREVIEW_QUALITY_AUTO), 1.0);
+        let mut s = blank_state();
+        s.preview_quality = PREVIEW_QUALITY_AUTO;
+        s.playing = true;
+        assert_eq!(s.effective_preview_scale(), 0.5);
+        s.playing = false;
+        assert_eq!(s.effective_preview_scale(), 1.0);
+        s.preview_quality = 0.25;
+        assert_eq!(s.effective_preview_scale(), 0.25);
+    }
+
+    #[test]
+    fn motion_blur_metadata_clamps_and_round_trips_through_project() {
+        use std::collections::BTreeMap;
+        let mut metadata = BTreeMap::new();
+        assert_eq!(motion_blur_samples_from_metadata(&metadata), 1);
+        for (value, expect) in [
+            (serde_json::json!(1), 1),
+            (serde_json::json!(6), 6),
+            (serde_json::json!(16), 16),
+            (serde_json::json!(99), 16),
+            (serde_json::json!(0), 1),
+            (serde_json::json!(-4), 1),
+            (serde_json::json!(4.4), 4),
+            (serde_json::json!(100.0), 16),
+            (serde_json::json!("6"), 1),
+            (serde_json::json!(null), 1),
+        ] {
+            metadata.insert(MOTION_BLUR_METADATA_KEY.into(), value);
+            assert_eq!(motion_blur_samples_from_metadata(&metadata), expect);
+        }
+        let mut s = blank_state();
+        s.set_motion_blur_samples(0);
+        assert_eq!(s.motion_blur_samples, 1);
+        assert_eq!(
+            s.project.metadata[MOTION_BLUR_METADATA_KEY],
+            serde_json::json!(1)
+        );
+        s.set_motion_blur_samples(99);
+        assert_eq!(s.motion_blur_samples, MAX_MOTION_BLUR_SAMPLES);
+        assert!(s.dirty);
+        s.sync_project().unwrap();
+        let reopened = EditorState::new(s.project.clone(), None);
+        assert_eq!(reopened.motion_blur_samples, MAX_MOTION_BLUR_SAMPLES);
+        s.set_motion_blur_samples(8);
+        s.sync_project().unwrap();
+        let reopened = EditorState::new(
+            serde_json::from_slice(&serde_json::to_vec(&s.project).unwrap()).unwrap(),
+            None,
+        );
+        assert_eq!(reopened.motion_blur_samples, 8);
     }
 }

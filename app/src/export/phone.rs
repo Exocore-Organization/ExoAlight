@@ -47,7 +47,8 @@ pub(super) fn gif(
             (i, ticks(i + 1))
         };
         renderer.state.seek(f as f32 / renderer.state.fps());
-        renderer.render_into(&mut image)?;
+        let mb = crate::state::motion_blur_samples_from_metadata(&renderer.state.project.metadata);
+        renderer.render_motion_blur(&mut image, mb, 0.5)?;
         // Per-frame centroids preserve flat design colors without training a
         // palette or retaining previous images. Bucket lookup is constant time.
         let mut colors = [[0u64; 4]; 256];
@@ -115,7 +116,8 @@ pub(super) fn mp4(
     };
     for frame in 0..count {
         renderer.state.seek(frame as f32 / renderer.state.fps());
-        renderer.render_into(&mut image)?;
+        let mb = crate::state::motion_blur_samples_from_metadata(&renderer.state.project.metadata);
+        renderer.render_motion_blur(&mut image, mb, 0.5)?;
         yuv(&image, &mut bytes);
         movie.transfer(micros(frame), &mut bytes)?;
         progress((frame + 1) as f32 / count as f32)?;
@@ -220,5 +222,70 @@ mod tests {
             )),
             Err("cancel".into())
         );
+    }
+
+    #[test]
+    fn phone_gif_applies_motion_blur_samples() {
+        use crate::animation::Channel;
+        use crate::state::{LayerKind, TransformKeyframe};
+        use eframe::egui::Color32;
+        use exoalight_shared::project::Project;
+        let mut p = Project::new(
+            "blur",
+            "blur",
+            64,
+            48,
+            FrameRate {
+                numerator: 30,
+                denominator: 1,
+            },
+        );
+        p.duration_frames = 4;
+        let mut renderer = Renderer::new(p).unwrap();
+        renderer
+            .state
+            .add_layer(LayerKind::Shape, "Box", "Rectangle", Color32::RED);
+        let layer = &mut renderer.state.layers[0];
+        layer.position = [0.2, 0.5];
+        layer.scale = [0.25, 0.5];
+        for (time_sec, x) in [(0., 0.2), (1. / 30., 0.8)] {
+            layer.transform_keyframes.push(TransformKeyframe {
+                channel: Channel::X,
+                curve: Some(crate::animation::Curve::Preset(
+                    crate::state::BorderShadowEasing::Linear,
+                )),
+                time_sec,
+                shape: layer.shape.clone(),
+                position: [x, 0.5],
+                z: 0.,
+                scale: layer.scale,
+                rotation: 0.,
+                rotation_x: 0.,
+                rotation_y: 0.,
+                skew_x: 0.,
+                skew_y: 0.,
+                aspect_lock: layer.aspect_lock,
+            });
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let single_path = tmp.path().join("single.gif");
+        gif(&mut renderer, &single_path, |_| Ok(())).unwrap();
+        renderer.state.set_motion_blur_samples(5);
+        let blur_path = tmp.path().join("blur.gif");
+        gif(&mut renderer, &blur_path, |_| Ok(())).unwrap();
+        let frame = |path: &std::path::Path, index: usize| {
+            let mut options = gif::DecodeOptions::new();
+            options.set_color_output(gif::ColorOutput::RGBA);
+            let mut decoder = options.read_info(File::open(path).unwrap()).unwrap();
+            let mut frames = Vec::new();
+            while let Some(frame) = decoder.read_next_frame().unwrap() {
+                frames.push(frame.buffer.to_vec());
+            }
+            (frames.len(), frames[index].clone())
+        };
+        let (single_count, single) = frame(&single_path, 1);
+        let (blur_count, blurred) = frame(&blur_path, 1);
+        assert_eq!(single_count, blur_count);
+        assert_ne!(single, blurred);
     }
 }

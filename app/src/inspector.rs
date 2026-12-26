@@ -4080,6 +4080,7 @@ fn reset_transform_tab(layer: &mut Layer, tab: TransformSubTab) {
             layer.rotation = 0.0;
             layer.rotation_x = 0.0;
             layer.rotation_y = 0.0;
+            layer.baked_tilt = None;
         }
         TransformSubTab::Scale => layer.scale = [0.32, 0.32],
         TransformSubTab::Skew => {
@@ -4096,6 +4097,7 @@ fn reset_all_transform(layer: &mut Layer) {
     layer.rotation = 0.0;
     layer.rotation_x = 0.0;
     layer.rotation_y = 0.0;
+    layer.baked_tilt = None;
     layer.skew_x = 0.0;
     layer.skew_y = 0.0;
     layer.aspect_lock = true;
@@ -4644,16 +4646,38 @@ fn camera(ui: &mut egui::Ui, state: &mut EditorState) {
     // Preview / render settings (visible in editor)
     ui.label(egui::RichText::new("Preview / Render").size(13.0).strong().color(theme::palette().text));
     ui.horizontal(|ui| {
-        let q_name = if state.preview_quality < 0.0 {"Auto"} else if state.preview_quality >= 0.99 {"Full"} else if state.preview_quality >= 0.74 {"3/4"} else if state.preview_quality >= 0.49 {"1/2"} else {"1/4"};
-        if ui.button(format!("Preview: {q_name}")).clicked() {
-            state.preview_quality = if state.preview_quality < 0.0 { 1.0 } else if state.preview_quality >= 0.99 { 0.75 } else if state.preview_quality >= 0.74 { 0.5 } else if state.preview_quality >= 0.49 { 0.25 } else { -1.0 };
+        let q_name = crate::state::preview_quality_name(state.preview_quality);
+        if ui
+            .button(format!("Preview: {q_name}"))
+            .on_hover_text(
+                "Preview quality: Auto / Full / 3/4 / 1/2 / 1/4\nAuto uses 1/2 while playing and Full when paused.",
+            )
+            .clicked()
+        {
+            state.preview_quality = crate::state::next_preview_quality(state.preview_quality);
+            let name = crate::state::preview_quality_name(state.preview_quality);
+            state.status = Some(format!("Preview quality: {name}"));
         }
         let mb = state.motion_blur_samples > 1;
-        if ui.button(if mb {"Motion Blur: ON"} else {"Motion Blur: OFF"}).clicked() {
-            state.motion_blur_samples = if mb { 1 } else { 6 };
-            state.project.metadata.insert("exoalign.motion_blur_samples".into(), serde_json::json!(state.motion_blur_samples));
+        if ui
+            .button(if mb {"Motion Blur: ON"} else {"Motion Blur: OFF"})
+            .on_hover_text(
+                "Motion blur: averages 6 subframe samples in rendered previews and exports (live canvas shows the current frame)",
+            )
+            .clicked()
+        {
+            let samples = if mb {
+                1
+            } else {
+                crate::state::DEFAULT_MOTION_BLUR_SAMPLES
+            };
+            state.set_motion_blur_samples(samples);
+            state.status = Some(if mb {
+                "Motion blur off".into()
+            } else {
+                format!("Motion blur on ({samples} samples)")
+            });
         }
-        if ui.button("Pre-render").clicked() { state.prerender_requested = true; }
     });
     ui.add_space(8.0);
     let before = state.edit_snapshot(ui);
@@ -5803,6 +5827,13 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     let channel = state.transform_channel;
     let fps = state.fps();
     let before = state.edit_snapshot(ui);
+    let old_tab = state.transform_subtab;
+    let mut rotation_axis = match channel {
+        crate::animation::Channel::RotationX => 0,
+        crate::animation::Channel::RotationY => 1,
+        crate::animation::Channel::Rotation => 2,
+        _ => state.rotation_axis,
+    };
     let playhead_sec = state.playhead_sec;
     let project_width = state.project.width.max(1) as f32;
     let project_height = state.project.height.max(1) as f32;
@@ -6036,8 +6067,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                     );
                                 }
                                 TransformSubTab::Rotation => {
-                                    let axis_id = main.make_persistent_id("rotation-axis");
-                                    let mut axis = main.data(|d| d.get_temp::<u8>(axis_id)).unwrap_or(2); // 0=X,1=Y,2=Z
+                                    let mut axis = rotation_axis; // 0=X,1=Y,2=Z
                                     main.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         for (i, label) in [(0u8,"X"),(1u8,"Y"),(2u8,"Z")] {
@@ -6047,13 +6077,11 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                             ui.painter().text(r.center(), Align2::CENTER_CENTER, label, theme::font_semibold(12.), if active { theme::palette().ink } else { theme::palette().text });
                                             if resp.on_hover_text(format!("Rotate {label} axis")).clicked() {
                                                 axis = i;
-                                                ui.data_mut(|d| d.insert_temp(axis_id, axis));
                                             }
                                         }
                                         ui.label(egui::RichText::new("3D Rotation").size(11.).color(theme::palette().text_muted));
                                     });
-                                    // store axis for channel selection outside closure borrow
-                                    main.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rotation-axis-selected"), axis));
+                                    rotation_axis = axis;
                                     let value = match axis { 0 => &mut layer.rotation_x, 1 => &mut layer.rotation_y, _ => &mut layer.rotation };
                                     let dial_height = (main.available_height() - 42.0).clamp(110.0, 188.0);
                                     let (dial_area, _) = main.allocate_exact_size(Vec2::new(main.available_width(), dial_height), Sense::hover());
@@ -6239,17 +6267,32 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     layer.transform_contents(old_pose, project_width / project_height);
     use crate::animation::Channel;
-    let rot_axis = ui.ctx().data(|d| d.get_temp::<u8>(egui::Id::new("rotation-axis-selected"))).unwrap_or(2);
-    if tab != state.transform_subtab && channel != Channel::All {
+    if tab == TransformSubTab::Rotation {
+        state.rotation_axis = rotation_axis;
+        if old_tab != TransformSubTab::Rotation
+            || channel == Channel::All
+            || matches!(channel, Channel::Rotation | Channel::RotationX | Channel::RotationY)
+        {
+            state.transform_channel = match rotation_axis {
+                0 => Channel::RotationX,
+                1 => Channel::RotationY,
+                _ => Channel::Rotation,
+            };
+        }
+    } else if tab != old_tab && channel != Channel::All {
         state.transform_channel = match tab {
             TransformSubTab::Position => Channel::X,
-            TransformSubTab::Rotation => match rot_axis { 0 => Channel::RotationX, 1 => Channel::RotationY, _ => Channel::Rotation },
+            TransformSubTab::Rotation => unreachable!(),
             TransformSubTab::Scale => Channel::Scale,
             TransformSubTab::Skew => Channel::Skew,
         };
-    }
-    if tab == TransformSubTab::Rotation {
-        state.transform_channel = match rot_axis { 0 => Channel::RotationX, 1 => Channel::RotationY, _ => Channel::Rotation };
+    } else if tab != old_tab && matches!(channel, Channel::Rotation | Channel::RotationX | Channel::RotationY) {
+        state.transform_channel = match tab {
+            TransformSubTab::Scale => Channel::Scale,
+            TransformSubTab::Skew => Channel::Skew,
+            TransformSubTab::Position => Channel::X,
+            TransformSubTab::Rotation => unreachable!(),
+        };
     }
     state.transform_subtab = tab;
     state.transform_curve_open = curve_open;

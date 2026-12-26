@@ -24,7 +24,9 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
   PowerShell with MSVC, Windows SDK and the Rust x86_64-pc-windows-msvc target.
   The unsigned portable executable needs FFmpeg on PATH for video and GIF.
 - Android ARM64 uses a separate package and signing identity for each variant.
-  Both require Android 9 or newer and Vulkan 1.1. The system document picker
+  Both require Android 9 or newer and Vulkan 1.1. A 32-bit ARMv7 build is
+  available for local testing only: `bash scripts/package-apk.sh --debug --armv7`
+  omits cloudflared and writes under `target/dist/local-only/`. The system document picker
   imports files into the app. The two project libraries are independent.
   Export a ZIP before clearing data or uninstalling either app.
 
@@ -38,8 +40,9 @@ and the publisher excludes them.
 
 Build the packages first. Keep only this version’s APKs and DEBs directly in
 `target/dist/`. Older versions can stay under `target/dist/archive/`. The
-publisher picks up both Android variants and all Debian revisions in the
-top-level folder, plus `SHA256SUMS` and the optional `APK-SHA256SUMS`.
+publisher picks up both ARM64 Android variants and all Debian revisions in
+the top-level folder, plus `SHA256SUMS` and the optional `APK-SHA256SUMS`.
+ARMv7 APKs are local-only and are rejected if placed there.
 Git bundles and other files stay local.
 
 On Linux, sign in with `gh auth login` or supply a GitHub token with
@@ -121,7 +124,7 @@ uses that option and runs the Windows build in a separate job.
 
 Run `bash scripts/package-apk.sh --setup --debug` for a test build on
 Linux x64 with rustup, curl, zip, unzip and JDK 17 or newer. Setup installs
-the Rust ARM64 target and missing SDK tools under ANDROID_HOME (default
+the Rust ARM64 and ARMv7 targets and missing SDK tools under ANDROID_HOME (default
 `~/Android/Sdk`) and prompts for applicable licenses. With an existing SDK,
 set ANDROID_HOME and ANDROID_NDK_HOME, put the JDK on PATH and omit
 `--setup`. Use platform 35, build-tools 35.0.0 and NDK r28 or newer.
@@ -132,7 +135,8 @@ Preserve `target/exoalight-debug.jks` before cleaning the build directory
 if you need to update the original local test app. CI test keys can differ.
 
 On the signing machine, use `--release` for the optimized direct-install
-APK or `--both` for both builds. Release signing checks the public
+APK or `--both` for both ARM64 builds. ARMv7 builds always go to
+`target/dist/local-only/` because they do not include cloudflared. Release signing checks the public
 certificate digest in `packaging/android/release-cert.sha256` before
 building and after signing. Keep separate private backups of the original
 keystore and password file outside the repository. Future releases need

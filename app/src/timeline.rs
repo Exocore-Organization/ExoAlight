@@ -27,7 +27,11 @@ pub(crate) fn scrub_ruler(
     // A tap on the timecode marks the current frame, even near its edges.
     // The ruler retains the pointer when a press turns into a scrub.
     if hit && r.clicked() {
-        s.add_marker();
+        // Tapping the timecode badge marks the playhead frame; it must not
+        // toggle an existing marker at that frame off.
+        if !s.has_marker_at_playhead() {
+            s.add_marker();
+        }
         return;
     }
     let menu = !hit && (r.secondary_clicked() || r.long_touched());
@@ -198,20 +202,6 @@ pub(crate) fn draw_ticks(
         .min(state.duration_sec);
     let last = (((ruler.right() - start) / px).floor() as i64).min(state.frame(end));
     let color = theme::palette().text_muted;
-    // RAM preview cache bar (green) like After Effects.
-    let bar_y = ruler.top() + 2.0;
-    for frame in first.max(0)..=last.max(0) {
-        let f = frame as u64;
-        if state.preview_cache_frames.contains(&f) {
-            let x0 = start + frame as f32 * px;
-            let x1 = x0 + px.max(1.0);
-            paint.rect_filled(
-                egui::Rect::from_min_max(egui::pos2(x0, bar_y), egui::pos2(x1, bar_y + 3.0)),
-                0.0,
-                egui::Color32::from_rgb(80, 210, 120),
-            );
-        }
-    }
     for frame in first..=last {
         let height = if frame % second == 0 {
             17.

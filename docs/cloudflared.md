@@ -61,5 +61,7 @@ EXOALIGHT_LOCAL_ONLY=1 bash scripts/package-apk.sh
 EXOALIGHT_LOCAL_ONLY=1 bash scripts/package-deb.sh
 ```
 
-These commands write to `target/dist/local-only/`. Rebuild
-without that variable before distributing a tunnel-enabled package.
+These commands write to `target/dist/local-only/`. ARMv7 APK builds
+(`--armv7`) always use local-only output because cloudflared ships only for
+ARM64. Rebuild without the variable before distributing a tunnel-enabled
+package.

@@ -51,7 +51,88 @@ impl Matrix {
             -self.1,
         ))
     }
-    pub fn on_stage(self, stage: Rect, width: f32, p: Pos2) -> Pos2 {
+}
+
+/// A 3x3 homography mapping stage-space points. Affine bindings keep using
+/// `Matrix` so saved projects stay compatible; perspective rotation uses this.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Projective(pub [f32; 9]);
+impl Projective {
+    const ID: Self = Self([1., 0., 0., 0., 1., 0., 0., 0., 1.]);
+    fn from_matrix(m: Matrix) -> Self {
+        let [a, b, c, d, x, y] = m.0;
+        Self([a, c, x, b, d, y, 0., 0., 1.])
+    }
+    fn translation(x: f32, y: f32) -> Self {
+        Self([1., 0., x, 0., 1., y, 0., 0., 1.])
+    }
+    fn compose(self, rhs: Self) -> Self {
+        let mut out = [0.; 9];
+        for r in 0..3 {
+            for c in 0..3 {
+                out[r * 3 + c] = (0..3).map(|k| self.0[r * 3 + k] * rhs.0[k * 3 + c]).sum();
+            }
+        }
+        Self(out)
+    }
+    fn point(self, x: f32, y: f32) -> [f32; 2] {
+        let [a, b, c, d, e, f, g, h, i] = self.0;
+        let mut w = g * x + h * y + i;
+        if w.abs() < 1e-6 {
+            w = if w < 0. { -1e-6 } else { 1e-6 };
+        }
+        [(a * x + b * y + c) / w, (d * x + e * y + f) / w]
+    }
+    fn inverse(self) -> Option<Self> {
+        let [a, b, c, d, e, f, g, h, i] = self.0;
+        let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return None;
+        }
+        let inv = 1. / det;
+        Some(Self(
+            [
+                (e * i - f * h) * inv,
+                (c * h - b * i) * inv,
+                (b * f - c * e) * inv,
+                (f * g - d * i) * inv,
+                (a * i - c * g) * inv,
+                (c * d - a * f) * inv,
+                (d * h - e * g) * inv,
+                (b * g - a * h) * inv,
+                (a * e - b * d) * inv,
+            ]
+            .map(|v| if v.abs() < 1e-7 { 0. } else { v }),
+        ))
+    }
+    #[cfg(test)]
+    fn affine(self) -> Option<Matrix> {
+        let [a, b, c, d, e, f, g, h, i] = self.0;
+        if g.abs() > 1e-6 || h.abs() > 1e-6 || i.abs() < 1e-9 {
+            return None;
+        }
+        let scale = |v: f32| {
+            let v = (v / i).clamp(-1e6, 1e6);
+            if v.abs() < 1e-7 { 0. } else { v }
+        };
+        Some(Matrix(
+            [scale(a), scale(d), scale(b), scale(e), scale(c), scale(f)],
+            0.,
+        ))
+    }
+    /// Nearest affine map for test-only SVG snapshots that cannot express a
+    /// projective homography. Real rendering always uses `point`.
+    #[cfg(test)]
+    pub(crate) fn approx_affine(self) -> Matrix {
+        if let Some(m) = self.affine() {
+            return m;
+        }
+        let [x0, y0] = self.point(0., 0.);
+        let [x1, y1] = self.point(1., 0.);
+        let [x2, y2] = self.point(0., 1.);
+        Matrix([x1 - x0, y1 - y0, x2 - x0, y2 - y0, x0, y0], 0.)
+    }
+    fn on_stage(self, stage: Rect, width: f32, p: Pos2) -> Pos2 {
         let s = stage.width() / width;
         let v = (p - stage.min) / s;
         let [x, y] = self.point(v.x, v.y);
@@ -78,15 +159,8 @@ pub(crate) struct Pivot {
 fn linear(l: &Layer) -> Matrix {
     let [sx, sy] = l.scale;
     let (s, c) = l.rotation.to_radians().sin_cos();
-    // 3D rotation approximation (perspective-less): X/Y tilt compresses axes.
-    let rx = l.rotation_x.to_radians();
-    let ry = l.rotation_y.to_radians();
-    let (sx3, kxy) = (ry.cos(), ry.sin());
-    let (sy3, kyx) = (rx.cos(), rx.sin());
-    let kx = l.skew_x.clamp(-75., 75.).to_radians().tan() + kxy * 0.8;
-    let ky = l.skew_y.clamp(-75., 75.).to_radians().tan() - kyx * 0.8;
-    let sx = sx * sx3;
-    let sy = sy * sy3;
+    let kx = l.skew_x.clamp(-75., 75.).to_radians().tan();
+    let ky = l.skew_y.clamp(-75., 75.).to_radians().tan();
     Matrix(
         [
             (c + kx * s) * sx,
@@ -98,6 +172,35 @@ fn linear(l: &Layer) -> Matrix {
         ],
         l.z,
     )
+}
+
+/// Perspective tilt around the layer center. Rotations compose as R = Rx * Ry
+/// and project the plane z = 0 through a pinhole at the camera distance.
+fn tilt(l: &Layer, size: [f32; 2], distance: f32) -> Projective {
+    if l.rotation_x == 0. && l.rotation_y == 0. {
+        return Projective::ID;
+    }
+    let (sx, cx) = l.rotation_x.to_radians().sin_cos();
+    let (sy, cy) = l.rotation_y.to_radians().sin_cos();
+    let d = distance.max(1.);
+    let center = [l.position[0] * size[0], l.position[1] * size[1]];
+    // On the z = 0 plane: X' = cy*x, Y' = sx*sy*x + cx*y,
+    // Z = -cx*sy*x + sx*y. Screen projection divides by (1 + Z/d), matching
+    // the depth scale above where positive Z recedes from the camera.
+    let rotation = Projective([
+        cy,
+        0.,
+        0.,
+        sx * sy,
+        cx,
+        0.,
+        -cx * sy / d,
+        sx / d,
+        1.,
+    ]);
+    Projective::translation(center[0], center[1])
+        .compose(rotation)
+        .compose(Projective::translation(-center[0], -center[1]))
 }
 
 fn pivot_offset(l: &Layer) -> Matrix {
@@ -258,7 +361,7 @@ fn active_camera(layers: &[Layer], time: f32) -> Option<&Layer> {
 pub(crate) struct Frame {
     pub width: f32,
     pub fps: f32,
-    transforms: HashMap<String, Matrix>,
+    transforms: HashMap<String, Projective>,
     lens: Lens,
     depths: HashMap<String, f32>,
 }
@@ -290,7 +393,7 @@ impl Frame {
             let mut layers = Vec::new();
             collect_layers(&state.layers, &mut layers);
             for layer in layers {
-                let transform = view.compose(frame.get(&layer.id));
+                let transform = Projective::from_matrix(view).compose(frame.get(&layer.id));
                 frame.transforms.insert(layer.id.clone(), transform);
             }
         }
@@ -317,27 +420,73 @@ impl Frame {
             },
         };
         fn needs(l: &Layer) -> bool {
-            l.binding.is_some()
+            l.baked_tilt.is_some()
+                || l.binding.is_some()
                 || l.pivot.is_some()
                 || l.z != 0.
+                || l.rotation_x != 0.
+                || l.rotation_y != 0.
                 || fx::active(l, "scaleassist").is_some()
                 || l.children.iter().any(needs)
         }
         if !state.layers.iter().any(needs) {
             return result;
         }
+        fn collect_tilted<'a>(
+            layers: &'a [Layer],
+            ancestors: &mut Vec<Projective>,
+            size: [f32; 2],
+            distance: f32,
+            out: &mut Vec<(&'a Layer, Projective)>,
+        ) {
+            for l in layers {
+                let outer = ancestors
+                    .iter()
+                    .fold(Projective::ID, |acc, &t| acc.compose(t));
+                let baked = l.baked_tilt.unwrap_or(Projective::ID);
+                let own_tilt = tilt(l, size, distance);
+                if l.is_group {
+                    let prefix = outer.compose(baked).compose(own_tilt);
+                    if prefix != Projective::ID {
+                        out.push((l, prefix));
+                    }
+                    // Nested groups pass their complete contribution to the
+                    // descendants. Outer ancestors are already in `ancestors`.
+                    let contribution = baked.compose(own_tilt);
+                    let pushed = contribution != Projective::ID;
+                    if pushed {
+                        ancestors.push(contribution);
+                    }
+                    collect_tilted(&l.children, ancestors, size, distance, out);
+                    if pushed {
+                        ancestors.pop();
+                    }
+                } else {
+                    // `baked` sits outside inherited transforms (where the
+                    // original group tilt was applied); its own tilt stays
+                    // inside them. Keep the same order after ungrouping.
+                    let prefix = outer.compose(baked);
+                    if prefix != Projective::ID
+                        || own_tilt != Projective::ID
+                        || l.binding.is_some()
+                        || l.pivot.is_some()
+                        || l.z != 0.
+                        || fx::active(l, "scaleassist").is_some()
+                    {
+                        out.push((l, prefix));
+                    }
+                }
+            }
+        }
         let all = layers_by_id(&state.layers);
-        for l in all.values().filter(|l| {
-            !l.is_group
-                && (l.binding.is_some()
-                    || l.pivot.is_some()
-                    || l.z != 0.
-                    || fx::active(l, "scaleassist").is_some())
-        }) {
+        let distance = state.camera_distance.max(1.);
+        let mut ancestors = Vec::new();
+        let mut layers = Vec::new();
+        collect_tilted(&state.layers, &mut ancestors, size, distance, &mut layers);
+        for (l, prefix) in layers {
             let inherited = inherited(l, &all, size, state).unwrap_or(Matrix::ID);
             // Camera lies at -distance. Positive Z recedes. The stage has
             // already applied the lens zoom at the reference plane (Z = 0).
-            let distance = state.camera_distance.max(1.);
             let depth = distance + l.z + inherited.1;
             result.depths.insert(l.id.clone(), depth);
             let factor = distance / depth.max(distance * 0.05);
@@ -352,10 +501,18 @@ impl Frame {
                 ],
                 0.,
             );
-            let matrix = projection
-                .compose(inherited)
-                .compose(assist(l, size, state))
-                .compose(pivot_offset(l));
+            let matrix = if l.is_group {
+                // Groups are not drawn directly. Keep a transform for their
+                // selection box so it follows own and ancestor 3D tilt.
+                Projective::from_matrix(projection).compose(prefix)
+            } else {
+                Projective::from_matrix(projection)
+                    .compose(prefix)
+                    .compose(Projective::from_matrix(inherited))
+                    .compose(tilt(l, size, distance))
+                    .compose(Projective::from_matrix(assist(l, size, state)))
+                    .compose(Projective::from_matrix(pivot_offset(l)))
+            };
             if matrix.0.iter().all(|x| x.is_finite()) {
                 result.transforms.insert(l.id.clone(), matrix);
             }
@@ -384,8 +541,8 @@ impl Frame {
         });
         DepthEffect { blur, fog }
     }
-    pub fn get(&self, id: &str) -> Matrix {
-        self.transforms.get(id).copied().unwrap_or(Matrix::ID)
+    pub fn get(&self, id: &str) -> Projective {
+        self.transforms.get(id).copied().unwrap_or(Projective::ID)
     }
     pub fn active(&self, id: &str) -> bool {
         self.transforms.contains_key(id)
@@ -561,6 +718,27 @@ impl EditorState {
         if !offsets.is_empty() {
             detach(&mut self.layers, &offsets);
         }
+    }
+}
+
+/// Move a removed group's projective tilt onto its children so ungrouping
+/// keeps the rendered layout. The homography is stored outside the children's
+/// local affine transforms; it serializes only when present.
+pub(crate) fn bake_ungrouped_tilt(group: &mut Layer, size: [f32; 2], distance: f32) {
+    if group.children.is_empty() {
+        return;
+    }
+    let total = group
+        .baked_tilt
+        .unwrap_or(Projective::ID)
+        .compose(tilt(group, size, distance));
+    if total == Projective::ID {
+        return;
+    }
+    for child in &mut group.children {
+        let current = child.baked_tilt.unwrap_or(Projective::ID);
+        let combined = total.compose(current);
+        child.baked_tilt = (combined != Projective::ID).then_some(combined);
     }
 }
 
@@ -881,5 +1059,131 @@ mod tests {
         state.layers[0].z = -5000.;
         let frame = Frame::new(&state);
         assert_eq!(frame.get(&state.layers[1].id).0[0], 20.);
+    }
+
+    #[test]
+    fn x_and_y_rotation_project_perspective_and_round_trip() {
+        let mut state = scene();
+        state.camera_distance = 1000.;
+        let id = state.layers[0].id.clone();
+        let layer = &mut state.layers[0];
+        layer.position = [0.5, 0.5];
+        layer.rotation_y = 60.;
+        let frame = Frame::new(&state);
+        let m = frame.get(&id);
+        // The center stays fixed, the right side gets closer (larger) and the
+        // left side recedes, giving a trapezoid rather than an affine skew.
+        near(m.point(500., 250.), [500., 250.]);
+        let right = m.point(700., 250.);
+        let left = m.point(300., 250.);
+        assert!(right[0] - 500. > (left[0] - 500.).abs());
+        let expected_right = 500. + 200. * 60_f32.to_radians().cos() / (1. - 60_f32.to_radians().sin() * 200. / 1000.);
+        assert!((right[0] - expected_right).abs() < 0.01);
+        assert!((right[1] - 250.).abs() < 0.01);
+        assert!(m.inverse().is_some());
+
+        state.layers[0].rotation_y = 0.;
+        state.layers[0].rotation_x = 60.;
+        let frame = Frame::new(&state);
+        let m = frame.get(&id);
+        near(m.point(500., 250.), [500., 250.]);
+        let bottom = m.point(500., 450.);
+        let top = m.point(500., 50.);
+        assert!(top[1] < 250.); // top approaches camera and grows
+        assert!(bottom[1] < 450. && bottom[1] > 250.); // bottom recedes and shrinks
+        assert!(250. - top[1] > bottom[1] - 250.);
+        assert!((top[0] - 500.).abs() < 0.01 && (bottom[0] - 500.).abs() < 0.01);
+
+        state.layers[0].rotation_y = 35.;
+        state.layers[0].rotation_x = -25.;
+        let frame = Frame::new(&state);
+        let stage = Rect::from_min_size(egui::pos2(15., 26.), egui::vec2(400., 200.));
+        for p in [egui::pos2(31., 44.), egui::pos2(390., 60.), egui::pos2(210., 205.)] {
+            let mapped = frame.map(&state.layers[0], stage, p);
+            let back = frame.unmap(&id, stage, mapped);
+            assert!(back.distance(p) < 0.01, "{p:?} -> {mapped:?} -> {back:?}");
+        }
+        // A tilted layer must trigger the mesh/projective rendering path.
+        assert!(frame.active(&id));
+    }
+
+    #[test]
+    fn group_tilt_projects_descendants_and_survives_scope_exit() {
+        let mut state = scene();
+        state.layers.truncate(1);
+        state.layers[0].position = [0.5, 0.5];
+        let art = state.layers[0].id.clone();
+        state.select_layer(Some(art.clone()));
+        assert!(state.create_group_from_selection(crate::state::GroupMode::Normal));
+        let group = state.layers[0].id.clone();
+        let child = state.layers[0].children[0].id.clone();
+        state.layers[0].rotation_y = 55.;
+        let frame = Frame::new(&state);
+        assert!(frame.active(&child));
+        let m = frame.get(&child);
+        near(m.point(500., 250.), [500., 250.]);
+        let right = m.point(700., 250.);
+        let left = m.point(300., 250.);
+        assert!(right[0] - 500. > (left[0] - 500.).abs());
+        assert!(viewport::export_svg(&state).unwrap().contains("matrix("));
+
+        // Entering and leaving group editing must not discard the group tilt.
+        state.select_layer(Some(group.clone()));
+        assert!(state.enter_selected_group());
+        state.set_group_path(Vec::new());
+        let after_exit = Frame::new(&state).get(&child).point(700., 250.);
+        assert!((after_exit[0] - right[0]).abs() < 0.001);
+        assert!((after_exit[1] - right[1]).abs() < 0.001);
+
+        // Nested groups compose both tilts around the shared center.
+        let before_outer = Frame::new(&state).get(&child).point(700., 300.);
+        state.select_layer(Some(group.clone()));
+        assert!(state.create_group_from_selection(crate::state::GroupMode::Normal));
+        state.layers[0].rotation_x = 25.;
+        let nested = Frame::new(&state);
+        assert!(nested.active(&child));
+        near(nested.get(&child).point(500., 250.), [500., 250.]);
+        let combined = nested.get(&child).point(700., 300.);
+        assert!((combined[0] - before_outer[0]).abs() > 1. || (combined[1] - before_outer[1]).abs() > 1.);
+    }
+
+    #[test]
+    fn ungroup_bakes_tilt_into_children_and_round_trips() {
+        let mut state = scene();
+        state.layers.truncate(1);
+        state.layers[0].position = [0.5, 0.5];
+        let art = state.layers[0].id.clone();
+        state.select_layer(Some(art.clone()));
+        assert!(state.create_group_from_selection(crate::state::GroupMode::Normal));
+        let group = state.layers[0].id.clone();
+        state.layers[0].rotation_x = -20.;
+        state.layers[0].rotation_y = 50.;
+        let frame = Frame::new(&state);
+        assert!(frame.active(&group));
+        let before = frame.get(&art);
+        let points = [[540., 310.], [720., 180.], [410., 420.]];
+        let mapped: Vec<_> = points.iter().map(|p| before.point(p[0], p[1])).collect();
+        assert!((mapped[0][0] - points[0][0]).abs() > 1. || (mapped[1][1] - points[1][1]).abs() > 1.);
+
+        state.select_layer(Some(group));
+        assert!(state.ungroup_selected());
+        assert_eq!(state.layers.len(), 1);
+        let after = Frame::new(&state).get(&art);
+        for (p, expected) in points.iter().zip(mapped.iter()) {
+            near(after.point(p[0], p[1]), *expected);
+        }
+        near(after.point(500., 250.), [500., 250.]);
+
+        state.sync_project().unwrap();
+        let mut reopened = EditorState::new(
+            serde_json::from_slice(&serde_json::to_vec(&state.project).unwrap()).unwrap(),
+            None,
+        );
+        let reloaded = Frame::new(&reopened).get(&art);
+        for (p, expected) in points.iter().zip(mapped.iter()) {
+            near(reloaded.point(p[0], p[1]), *expected);
+        }
+        reopened.select_layer(Some(art));
+        assert_eq!(reopened.selected().unwrap().rotation_x, 0.);
     }
 }

@@ -100,6 +100,10 @@ for file in "${files[@]}"; do
         die "Unsafe or empty package: $file"
     case "$file" in
         *.apk)
+            case "$file" in
+                ExoAlight.apk)
+                    die "Unexpected ARMv7 APK: $file. 32-bit APKs are local-only and belong in target/dist/local-only." ;;
+            esac
             unzip -tqq "$file" || die "Invalid APK: $file"
             unzip -Z1 "$file" | grep -Fx 'lib/arm64-v8a/libcloudflared.so' >/dev/null ||
                 die "Missing cloudflared in $file. Build the full APK."

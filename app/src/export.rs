@@ -14,7 +14,7 @@ pub enum Format {
     Sequence,
 }
 pub(crate) fn preview_png(project: Project) -> Result<Vec<u8>, String> {
-    let mb = project.metadata.get("exoalign.motion_blur_samples").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
+    let mb = crate::state::motion_blur_samples_from_metadata(&project.metadata);
     let mut renderer = Renderer::new(project)?;
     renderer.state.seek(renderer.state.playhead_sec);
     let mut image = image::RgbaImage::new(renderer.state.project.width, renderer.state.project.height);
@@ -61,28 +61,59 @@ impl Renderer {
         })
     }
 
+    #[cfg(test)]
     fn render(&mut self) -> Result<image::RgbaImage, String> {
         let mut image = image::RgbaImage::new(self.state.project.width, self.state.project.height);
         self.render_into(&mut image)?;
         Ok(image)
     }
 
-    fn render_motion_blur(&mut self, image: &mut image::RgbaImage, samples: u8, shutter: f32) -> Result<(), String> {
-        let samples = samples.max(1) as usize;
-        if samples <= 1 { return self.render_into(image); }
-        let base = self.state.playhead_sec;
-        let dt = shutter / self.state.fps().max(1.);
-        let mut acc = vec![0u32; image.as_raw().len()];
-        for i in 0..samples {
-            let t = base - dt * 0.5 + dt * (i as f32 + 0.5) / samples as f32;
-            self.state.seek(t.max(0.0));
-            self.render_into(image)?;
-            for (a, &p) in acc.iter_mut().zip(image.as_raw().iter()) { *a += p as u32; }
+    fn render_motion_blur(
+        &mut self,
+        image: &mut image::RgbaImage,
+        samples: u8,
+        shutter: f32,
+    ) -> Result<(), String> {
+        let samples = usize::from(samples.clamp(1, crate::state::MAX_MOTION_BLUR_SAMPLES));
+        if samples == 1 {
+            return self.render_into(image);
         }
-        let n = samples as u32;
-        for (dst, &a) in image.as_mut().iter_mut().zip(acc.iter()) { *dst = ((a + n / 2) / n).min(255) as u8; }
+        let base = self.state.playhead_sec;
+        let dt = shutter.clamp(0., 1.) / self.state.fps().max(1.);
+        let result = (|| {
+            // Accumulate premultiplied RGBA so averaging moving edges does not
+            // darken them toward transparent black.
+            let mut acc = vec![[0u64; 4]; image.as_raw().len() / 4];
+            for i in 0..samples {
+                let t = base - dt * 0.5 + dt * (i as f32 + 0.5) / samples as f32;
+                self.state.seek(t.max(0.0));
+                self.render_into(image)?;
+                for (sum, pixel) in acc.iter_mut().zip(image.pixels()) {
+                    let alpha = u64::from(pixel[3]);
+                    for c in 0..3 {
+                        sum[c] += u64::from(pixel[c]) * alpha;
+                    }
+                    sum[3] += alpha;
+                }
+            }
+            let n = samples as u64;
+            for (dst, sum) in image.as_mut().chunks_exact_mut(4).zip(acc.iter()) {
+                let alpha = (sum[3] + n / 2) / n;
+                dst[3] = alpha.min(255) as u8;
+                for c in 0..3 {
+                    dst[c] = if sum[3] == 0 {
+                        0
+                    } else {
+                        ((sum[c] * 255 + sum[3] / 2) / sum[3]).min(255) as u8
+                    };
+                }
+            }
+            Ok(())
+        })();
+        // Restore the requested frame even if a sample failed, so a failed
+        // export never leaves the editor or a retry at a subframe time.
         self.state.seek(base);
-        Ok(())
+        result
     }
 
     fn render_into(&mut self, image: &mut image::RgbaImage) -> Result<(), String> {
@@ -105,6 +136,7 @@ impl Renderer {
                     false,
                     &state.image_previews,
                     &rig,
+                    1.0,
                 );
             },
         );
@@ -149,7 +181,7 @@ pub mod native {
         mut progress: impl FnMut(f32) -> Result<(), String>,
     ) -> Result<(), String> {
         progress(0.)?;
-        let mb = project.metadata.get("exoalign.motion_blur_samples").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
+        let mb = crate::state::motion_blur_samples_from_metadata(&project.metadata);
         let mut renderer = Renderer::new(project)?;
         if format == Format::Png {
             let mut image = image::RgbaImage::new(renderer.state.project.width, renderer.state.project.height);
@@ -262,7 +294,7 @@ pub mod native {
                 image::RgbaImage::new(renderer.state.project.width, renderer.state.project.height);
             for frame in 0..count {
                 renderer.state.seek(frame as f32 / renderer.state.fps());
-                let mb = renderer.state.project.metadata.get("exoalign.motion_blur_samples").and_then(|v| v.as_u64()).unwrap_or(1) as u8;
+                let mb = crate::state::motion_blur_samples_from_metadata(&renderer.state.project.metadata);
                 renderer.render_motion_blur(&mut image, mb, 0.5)?;
 
                 cmd.stdin
@@ -319,6 +351,18 @@ mod tests {
         state.layers[0].scale = [0.5, 0.5];
         state
     }
+    #[test]
+    fn layer_x_y_rotation_applies_in_render() {
+        let mut s = scene();
+        s.sync_project().unwrap();
+        let base = Renderer::new(s.project.clone()).unwrap().render().unwrap();
+        let mut r = Renderer::new(s.project.clone()).unwrap();
+        r.state.layers[0].rotation_x = 45.;
+        r.state.layers[0].rotation_y = 30.;
+        let tilted = r.render().unwrap();
+        assert_ne!(tilted, base, "X/Y rotation should change the rendered frame");
+    }
+
     #[test]
     fn timing_export_and_seek_share_half_open_stacked_frames() {
         let mut s = scene();
@@ -609,6 +653,62 @@ mod tests {
             assert!(first == r.render().unwrap(), "{key}");
         }
     }
+
+    #[test]
+    fn motion_blur_blends_subframes_without_dark_edges_and_restores_playhead() {
+        use crate::animation::Channel;
+        use crate::state::TransformKeyframe;
+        let mut s = scene();
+        s.layers[0].position = [0.5, 0.5];
+        let shape = s.layers[0].shape.clone();
+        let scale = s.layers[0].scale;
+        let aspect_lock = s.layers[0].aspect_lock;
+        for (time_sec, x) in [(0.5, 0.2), (0.6, 0.8)] {
+            s.layers[0].transform_keyframes.push(TransformKeyframe {
+                channel: Channel::X,
+                curve: Some(crate::animation::Curve::Preset(
+                    crate::state::BorderShadowEasing::Linear,
+                )),
+                time_sec,
+                shape: shape.clone(),
+                position: [x, 0.5],
+                z: 0.,
+                scale,
+                rotation: 0.,
+                rotation_x: 0.,
+                rotation_y: 0.,
+                skew_x: 0.,
+                skew_y: 0.,
+                aspect_lock,
+            });
+        }
+        s.set_motion_blur_samples(6);
+        s.sync_project().unwrap();
+        let mut r = Renderer::new(s.project).unwrap();
+        let mut single = image::RgbaImage::new(96, 96);
+        r.state.seek(0.55);
+        r.render_motion_blur(&mut single, 1, 0.5).unwrap();
+        let mut blurred = image::RgbaImage::new(96, 96);
+        r.state.seek(0.55);
+        r.render_motion_blur(&mut blurred, 6, 0.5).unwrap();
+        assert!((r.state.playhead_sec - 0.55).abs() < 0.0001);
+        let coverage = |img: &image::RgbaImage| {
+            img.pixels().filter(|pixel| pixel[3] > 0).count()
+        };
+        assert!(coverage(&blurred) > coverage(&single));
+        assert_ne!(blurred, single);
+        let faded: Vec<_> = blurred
+            .pixels()
+            .filter(|pixel| pixel[3] > 0 && pixel[3] < 255)
+            .collect();
+        assert!(!faded.is_empty());
+        assert!(faded.iter().all(|pixel| pixel[0] > 150));
+
+        // A failed sample must still restore the requested playhead.
+        let mut empty = image::RgbaImage::new(0, 0);
+        assert!(r.render_motion_blur(&mut empty, 4, 0.5).is_err());
+        assert!((r.state.playhead_sec - 0.55).abs() < 0.0001);
+    }
 }
 
 // Blur premultiplied pixels, including transparent padding. Rasterize just
@@ -624,10 +724,23 @@ pub(crate) fn blur_mesh(
 
 pub(crate) fn raster_effects(
     ctx: &egui::Context,
+    mesh: egui::Mesh,
+    radius: f32,
+    layer: &str,
+    effects: Option<(&crate::state::Layer, f32)>,
+) -> egui::Mesh {
+    raster_effects_scaled(ctx, mesh, radius, layer, effects, 1.0)
+}
+
+/// Software raster effects can run at a lower preview scale during editing;
+/// exports always use scale 1.0 for full output resolution.
+pub(crate) fn raster_effects_scaled(
+    ctx: &egui::Context,
     mut mesh: egui::Mesh,
     radius: f32,
     layer: &str,
     effects: Option<(&crate::state::Layer, f32)>,
+    quality: f32,
 ) -> egui::Mesh {
     if mesh.vertices.is_empty() {
         return mesh;
@@ -643,7 +756,9 @@ pub(crate) fn raster_effects(
         return mesh;
     };
     let bounds = mesh.calc_bounds().expand(radius + 2.);
-    let scale = (1536. / bounds.width().max(bounds.height())).min(ctx.pixels_per_point());
+    let quality = quality.clamp(0.25, 1.0);
+    let scale = (1536. / bounds.width().max(bounds.height())).min(ctx.pixels_per_point())
+        * quality;
     if !bounds.is_finite() || !scale.is_finite() || scale <= 0. {
         return mesh;
     }

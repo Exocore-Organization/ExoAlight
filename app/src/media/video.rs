@@ -40,10 +40,18 @@ struct Slot {
     texture: Option<egui::TextureHandle>,
 }
 
-#[derive(Default)]
 pub(crate) struct Videos {
-    pub(crate) low_quality: bool,
+    /// Preview render scale (0.25..=1.0); selects the decoder resolution.
+    pub(crate) preview_scale: f32,
     active: HashMap<String, Slot>,
+}
+impl Default for Videos {
+    fn default() -> Self {
+        Self {
+            preview_scale: 1.0,
+            active: HashMap::new(),
+        }
+    }
 }
 
 // The gallery can show clips outside the playhead, and files the user has
@@ -268,10 +276,9 @@ impl Videos {
         }
         let limit = if exact {
             s.project.width.max(s.project.height)
-        } else if self.low_quality {
-            512
         } else {
-            1024
+            let scale = self.preview_scale.clamp(0.25, 1.0);
+            (1024.0 * scale).round().max(128.0) as u32
         };
         let limit = limit.min(ctx.input(|i| i.max_texture_side as u32));
         let requests = collect(s, limit)?;

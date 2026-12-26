@@ -3092,9 +3092,12 @@ impl MotionApp {
             });
         }
         self.composition.tick(state, dt);
-        let q = state.preview_quality;
-        let effective = if q < 0.0 { if state.playing { 0.5 } else { 1.0 } } else { q };
-        self.videos.low_quality = self.low_quality_preview || effective < 0.75;
+        let effective = state.effective_preview_scale();
+        self.videos.preview_scale = if self.low_quality_preview {
+            effective.min(0.5)
+        } else {
+            effective
+        };
         let status_message = if self.status.is_empty() {
             state.status.clone().unwrap_or_default()
         } else {
@@ -3116,22 +3119,6 @@ impl MotionApp {
             if state.playing {
                 state.timeline_offset_sec = self.sound.subframe();
             }
-        }
-        // Mark visited frames as preview-cached (green RAM-preview bar).
-        let cur_frame = state.frame(state.playhead_sec).max(0) as u64;
-        state.preview_cache_frames.insert(cur_frame);
-        // Pre-render: mark all frames in range as cached (lightweight RAM-preview marker).
-        if state.prerender_requested {
-            let total = state.frame(state.duration_sec).max(0) as u64;
-            for f in 0..=total { state.preview_cache_frames.insert(f); }
-            state.prerender_requested = false;
-            state.status = Some("Preview pre-rendered".into());
-        }
-        // Limit cache size for low-end devices.
-        while state.preview_cache_frames.len() > 3000 {
-            if let Some(&first) = state.preview_cache_frames.iter().next() {
-                state.preview_cache_frames.remove(&first);
-            } else { break; }
         }
         if state.dirty && !self.project_name.trim().is_empty() {
             state.project.title = self.project_name.trim().to_owned();
@@ -5792,6 +5779,77 @@ mod editor_checks {
         }));
         labels
     }
+    fn mesh_snapshot(
+        ctx: &egui::Context,
+        app: &mut MotionApp,
+        size: Vec2,
+    ) -> Vec<(egui::Pos2, Color32)> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| app.editor_ui(ui, ctx, 0.016),
+        );
+        let meshes = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        output.drop_without_applying_deltas();
+        let mut snap = Vec::new();
+        for m in meshes {
+            if let egui::epaint::Primitive::Mesh(mesh) = m.primitive {
+                for v in mesh.vertices {
+                    snap.push((v.pos, v.color));
+                }
+            }
+        }
+        snap
+    }
+
+    #[test]
+    fn layer_x_y_rotation_and_effects_apply_to_live_preview() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(360., 716.);
+        let mut app = editor();
+        for _ in 0..3 {
+            let _ = mesh_snapshot(&ctx, &mut app, size);
+        }
+        let st = app.editor.as_mut().unwrap();
+        st.layers[0].rotation_x = 45.;
+        for _ in 0..3 {
+            let _ = mesh_snapshot(&ctx, &mut app, size);
+        }
+        let tilted = mesh_snapshot(&ctx, &mut app, size);
+        let st = app.editor.as_mut().unwrap();
+        st.layers[0].rotation_x = 0.;
+        for _ in 0..3 {
+            let _ = mesh_snapshot(&ctx, &mut app, size);
+        }
+        let flat = mesh_snapshot(&ctx, &mut app, size);
+        let positions_of = |snap: &[(egui::Pos2, Color32)]| {
+            let mut pos: Vec<egui::Pos2> = snap.iter().map(|(p, _)| *p).collect();
+            pos.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            pos
+        };
+        assert_ne!(
+            positions_of(&tilted),
+            positions_of(&flat),
+            "X rotation should move live preview mesh vertices"
+        );
+
+        // An added effect must also change the live preview.
+        let st = app.editor.as_mut().unwrap();
+        st.select_layer(Some(st.layers[0].id.clone()));
+        assert!(crate::inspector::add_catalog_effect(st, "brightnesscontrast"));
+        for _ in 0..3 {
+            let _ = mesh_snapshot(&ctx, &mut app, size);
+        }
+        let effect = mesh_snapshot(&ctx, &mut app, size);
+        assert_ne!(
+            effect, flat,
+            "Effects should change live preview output"
+        );
+    }
+
     #[test]
     fn camera_guide_drag_moves_the_lens_and_leaves_artwork_alone() {
         let ctx = egui::Context::default();
@@ -6426,7 +6484,7 @@ mod editor_checks {
         drag(
             &ctx,
             &mut app,
-            egui::pos2(1105., 106.),
+            egui::pos2(1105., 150.),
             egui::pos2(1145., 135.),
         );
         let state = app.editor.as_ref().unwrap();
@@ -6684,5 +6742,73 @@ mod editor_checks {
                 }
             }
         }
+    }
+
+    #[test]
+    fn preview_rail_quality_motion_blur_and_zoom_controls_are_separate_and_work() {
+        let size = Vec2::new(360., 716.);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        {
+            let st = app.editor.as_mut().unwrap();
+            st.stage_tools = true;
+            st.inspector_open = false;
+            st.show_grid = false;
+        }
+        for _ in 0..2 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        let find = |labels: &[(String, egui::Rect)], target: &str| {
+            labels
+                .iter()
+                .find(|(text, rect)| text == target && rect.center().x > 250.)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("missing {target}: {labels:?}"))
+        };
+        let auto = find(&labels, "Auto");
+        let mb = find(&labels, "MB");
+        let plus = find(&labels, "+");
+        let minus = find(&labels, "−");
+        let zoom = find(&labels, "100%");
+        for (a, b) in [
+            (auto, mb),
+            (plus, minus),
+            (auto, plus),
+            (mb, plus),
+            (minus, zoom),
+        ] {
+            assert!(!a.intersects(b), "controls overlap: {a:?} and {b:?}");
+        }
+        assert!(zoom.top() >= minus.bottom().min(plus.bottom()) - 0.5);
+        let tap = |app: &mut MotionApp, pos| phone_gesture(&ctx, app, size, pos, pos);
+        tap(&mut app, mb.center());
+        {
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(st.motion_blur_samples, crate::state::DEFAULT_MOTION_BLUR_SAMPLES);
+            assert_eq!(
+                st.project.metadata[crate::state::MOTION_BLUR_METADATA_KEY],
+                serde_json::json!(6)
+            );
+            assert!(st.dirty);
+        }
+        tap(&mut app, auto.center());
+        assert_eq!(app.editor.as_ref().unwrap().preview_quality, 1.0);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(labels
+            .iter()
+            .any(|(text, rect)| text == "Full" && rect.center().x > 250.));
+        let mb = find(&labels, "MB");
+        tap(&mut app, mb.center());
+        assert_eq!(app.editor.as_ref().unwrap().motion_blur_samples, 1);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        let minus = find(&labels, "−");
+        tap(&mut app, minus.center());
+        assert_eq!(app.editor.as_ref().unwrap().zoom_pct, 90);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        let zoom = find(&labels, "90%");
+        tap(&mut app, zoom.center());
+        assert_eq!(app.editor.as_ref().unwrap().zoom_pct, 100);
     }
 }

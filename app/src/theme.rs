@@ -18,7 +18,7 @@ impl ThemeMode {
         match self {
             Self::Light => egui::Theme::Light,
             Self::Dark => egui::Theme::Dark,
-            Self::System => system_theme.unwrap_or(egui::Theme::Dark),
+            Self::System => system_theme.unwrap_or(egui::Theme::Light),
         }
     }
 }
@@ -469,7 +469,7 @@ mod tests {
             ThemeMode::System.resolve(Some(egui::Theme::Light)),
             egui::Theme::Light
         );
-        assert_eq!(ThemeMode::System.resolve(None), egui::Theme::Dark);
+        assert_eq!(ThemeMode::System.resolve(None), egui::Theme::Light);
         assert_eq!(
             ThemeMode::Light.resolve(Some(egui::Theme::Dark)),
             egui::Theme::Light
