@@ -18,13 +18,13 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 - Debian 13 on amd64. Run `scripts/package-deb.sh` with the Rust build dependencies,
   dpkg-dev and xz-utils. Install the result with
-  `sudo apt install ./target/dist/exoalight_0.4.0-1_amd64.deb`. The app menu entry
+  `sudo apt install ./target/dist/exoalight_0.5.0-1_amd64.deb`. The app menu entry
   is ExoAlight. The CLI is `exoalight`, including `exoalight mcp-stdio`.
 - Windows x64. Run `./scripts/package-exe.ps1` in Visual Studio Developer
   PowerShell with MSVC, Windows SDK and the Rust x86_64-pc-windows-msvc target.
   The unsigned portable executable needs FFmpeg on PATH for video and GIF.
-- Android ARM64 uses a separate package and signing identity for each variant.
-  Both require Android 9 or newer and Vulkan 1.1. The system document picker
+- Android Debug and Release use separate package IDs and signing identities. All architectures of the same variant share its ID and key.
+  Both require Android 9 or newer with OpenGL ES 3.0 or compatible Vulkan 1.1 graphics. The system document picker
   imports files into the app. The two project libraries are independent.
   Export a ZIP before clearing data or uninstalling either app.
 
@@ -36,17 +36,22 @@ and the publisher excludes them.
 
 ## Publish to GitHub Releases
 
-Build the packages first. Keep only this version’s APKs and DEBs directly in
-`target/dist/`. Older versions can stay under `target/dist/archive/`. The
-publisher picks up both Android variants and all Debian revisions in the
-top-level folder, plus `SHA256SUMS` and the optional `APK-SHA256SUMS`.
-Git bundles and other files stay local.
+To push only committed source, run `bash scripts/release.sh --push-main`.
+It checks the branch, working tree and SSH remote, then pushes main without
+tags or uploads. Use `--dry-run` with it to preview the push offline.
+
+For a release, put current APKs and DEBs directly in `target/dist/`. Move
+older APKs to `target/dist/archive/` before building because APK filenames
+are reused. The script checks the Android package ID, version code, version
+name, architecture and signature. It includes only DEBs matching the
+workspace version and verifies the metadata against each filename. It also
+uploads `SHA256SUMS` and `APK-SHA256SUMS`. Preview builds stay local.
 
 On Linux, sign in with `gh auth login` or supply a GitHub token with
 **Contents** read and write access to this repository. The script tries
 `GH_TOKEN`, `GITHUB_TOKEN` and the GitHub CLI login, then prompts for
-a token with input hidden. It uses Bash, curl, jq, unzip, dpkg-deb and
-sha256sum. Keep credentials out of Git and shell history.
+a token with input hidden. Use the Android build host with the JDK, SDK
+build tools, Bash, curl, jq, unzip, dpkg-deb and sha256sum. Keep credentials out of Git and shell history.
 
 If the API rejects a token with HTTP 401, use browser sign-in. On Debian
 install the GitHub CLI with `sudo apt install gh`, then add `--web` to your
@@ -60,7 +65,7 @@ Match the version in `app/Cargo.toml` across the workspace, update the Android
 version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
 Tag the clean main commit locally. The script allows later changes only
 to this guide and the release script itself. For example, use
-`git tag -a v0.4.0 -m "ExoAlight v0.4.0"` if the tag does not yet exist.
+`git tag -a v0.5.0 -m "ExoAlight v0.5.0"` if the tag does not yet exist.
 On a configured signing machine, `bash scripts/release.sh --build --publish`
 builds all three packages with the tunnel helper, verifies them and publishes.
 Add `--dry-run` to build and check the packages without publishing. When you
@@ -121,7 +126,7 @@ uses that option and runs the Windows build in a separate job.
 
 Run `bash scripts/package-apk.sh --setup --debug` for a test build on
 Linux x64 with rustup, curl, zip, unzip and JDK 17 or newer. Setup installs
-the Rust ARM64 target and missing SDK tools under ANDROID_HOME (default
+the selected Rust target and missing SDK tools under ANDROID_HOME (default
 `~/Android/Sdk`) and prompts for applicable licenses. With an existing SDK,
 set ANDROID_HOME and ANDROID_NDK_HOME, put the JDK on PATH and omit
 `--setup`. Use platform 35, build-tools 35.0.0 and NDK r28 or newer.
@@ -140,13 +145,61 @@ the same key and a higher versionCode in AndroidManifest.xml. Restore the
 original identity on a new build machine. The initialization script is for
 a new identity only. Building an APK does not publish it to a store.
 
+## Additional CPU architectures
+
+For testing, install Python 3 and run the preview commands from the workspace root.
+These write to `target/dist/preview/` and keep release files separate.
+The APK command defaults to debug signing with `--preview`.
+
+```sh
+bash scripts/package-apk.sh --setup --preview --arch=all
+bash scripts/package-deb.sh --preview
+```
+
+| Device | APK flag | Android ABI | Debian host |
+| --- | --- | --- | --- |
+| ARM 32-bit | `--arch=armv7` | `armeabi-v7a` | `armhf` |
+| ARM 64-bit | `--arch=arm64` | `arm64-v8a` | `arm64` |
+| Intel/AMD 32-bit | `--arch=x86` | `x86` | `i386` |
+| Intel/AMD 64-bit | `--arch=x86_64` | `x86_64` | `amd64` |
+
+Run `adb shell getprop ro.product.cpu.abilist` on a connected Android device
+to identify its preferred ABI. Setup needs network access for missing Rust targets
+and SDK components. If a build fails, the script tries the other architectures
+and reports all failures at the end. Retry a single ABI with its flag above.
+
+Each preview checks the native binary's architecture, embedded cover and
+Magnetic ZIP against `app/assets`. To test on device, open **Templates → Magnetic • ILLIT**
+offline, play the timeline, then edit and reopen the copy. The original stays in Templates.
+
+The default APK is ARM64. Select one architecture with `--arch=armv7`,
+`--arch=arm64`, `--arch=x86` or `--arch=x86_64`. The editor and its private
+Cloudflare executable use the same ABI. Build and sign each variant on a
+Linux x86_64 build machine with the Android NDK.
+
+```sh
+bash scripts/package-apk.sh --setup --arch=all --both
+```
+
+Each APK is written separately under `target/dist`. Install the one matching
+the phone or emulator. Run the manual Native test packages workflow to build
+debug packages for all four targets without the release key.
+
+For Debian, run `bash scripts/package-deb.sh` inside a matching native
+Debian environment for amd64, arm64, i386 or armhf. The Debian architecture
+must match the Rust host and system libraries. The 32-bit variants need Go
+with support for the pinned Cloudflare source tree. The packaging script
+builds that helper from the verified source on 32-bit systems. Use the
+native system's package dependencies for ALSA and graphics. A 64-bit Linux
+package cannot be converted to a 32-bit build by renaming the file.
+
 ## Launcher icons
 
 The master icon is `app/assets/brand/exoalight.svg`. Regenerate PNG, ICO and
 Android resources with `python3 scripts/icons.py` (PyGObject, GdkPixbuf,
 librsvg and Pillow), then run `python3 scripts/check-icons.py`.
 The generated assets are included so normal builds don't need Python.
-Use `python3 scripts/check-deb.py target/dist/exoalight_0.4.0-1_amd64.deb`
+Use `python3 scripts/check-deb.py target/dist/exoalight_0.5.0-1_amd64.deb`
 with GTK 3 and PyGObject to test desktop launch metadata and PNG lookup
 with SVG disabled. The check unpacks the package in a temporary directory.
 
@@ -157,3 +210,11 @@ cargo fmt --all -- --check
 cargo check --locked --workspace
 cargo test --locked --workspace
 ```
+
+## Graphics startup
+
+Android checks the device's graphics features and memory pressure before starting the renderer. It uses OpenGL ES on devices without Vulkan 1.1 and prefers it on low-memory devices. The editor checks the available adapters against the display and texture limits. The loading screen identifies the selected backend while settings and the workspace load.
+
+If startup fails before the first graphics frame, the next launch tries OpenGL where available. A successful recovery keeps that choice. On desktop you can test a specific backend for a single launch with `WGPU_BACKEND=gl cargo run` or `WGPU_BACKEND=vulkan cargo run`. An explicit selection disables automatic retry for that launch. To restore automatic detection, close the app and remove the empty `.graphics-startup` directory from the project library if present.
+
+For a headless device initialization check, run `WGPU_BACKEND=gl cargo test -p exoalight-app --lib renderer_initializes_on_selected_driver -- --ignored --nocapture`. Use `WGPU_BACKEND=vulkan` for the Vulkan check. A headless check cannot verify presentation to a physical screen.

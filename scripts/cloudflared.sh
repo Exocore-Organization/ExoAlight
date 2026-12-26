@@ -45,25 +45,40 @@ src="$tmp/cloudflared-$version"
 [[ -s "$src/LICENSE" ]] || { echo "Missing upstream LICENSE" >&2; exit 1; }
 if [[ "$platform" == deb ]]; then
     arch=$(dpkg --print-architecture)
+    if [[ "$arch" == i386 || "$arch" == armhf ]]; then
+        # Both 32-bit builds use the verified source archive above.
+        command -v go >/dev/null || { echo "Install Go for the 32-bit tunnel helper." >&2; exit 1; }
+        export CGO_ENABLED=0 GOOS=linux GOARCH=386 GOWORK=off
+        if [[ "$arch" == armhf ]]; then export GOARCH=arm GOARM=7; fi
+        (
+            cd "$src"
+            mode=readonly
+            if [[ -f vendor/modules.txt ]]; then mode=vendor; fi
+            go build -p 2 -trimpath -buildvcs=false -mod="$mode" -ldflags "-s -w -X main.Version=$version" -o "$tmp/helper" ./cmd/cloudflared
+        )
+        install -Dm755 "$tmp/helper" "$stage/usr/lib/exoalight/cloudflared"
+    else
     asset=cloudflared-linux-$arch
     sha=$(awk -v name="$asset" '$2==name {print $1}' packaging/linux/cloudflared.sha256)
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "No pinned cloudflared package for $arch." >&2; exit 1; }
     fetch "$repo/releases/download/$version/$asset" "$asset" "$sha"
     install -Dm755 "$cache/$asset" "$stage/usr/lib/exoalight/cloudflared"
+    fi
     "$stage/usr/lib/exoalight/cloudflared" --version | grep -F "$version"
     docs="$stage/usr/share/doc/exoalight/cloudflared"
 else
     # Linux/arm64 cloudflared does not target Android's Bionic or DNS stack.
     # Cross-compile an Android PIE with the same NDK clang as the editor.
     [[ $(uname -sm) == "Linux x86_64" ]] || { echo 'Requires Linux x86_64' >&2; exit 1; }
-    export CC="${CC_aarch64_linux_android:?Use scripts/package-apk.sh}"
-    export CXX="${CXX_aarch64_linux_android:?Use scripts/package-apk.sh}"
+    export CC="${EXO_CLANG:?Use scripts/package-apk.sh}"
+    export CXX="$CC++"
     go_archive=go1.27.5.linux-amd64.tar.gz
     fetch "https://go.dev/dl/$go_archive" "$go_archive" \
         174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
     tar xzf "$cache/$go_archive" --no-same-owner -C "$tmp"
     export GOROOT="$tmp/go" GOCACHE="$cache/go-build" GOPATH="$cache/go-path"
-    export GOTOOLCHAIN=local GOWORK=off GOENV=off GOOS=android GOARCH=arm64 CGO_ENABLED=1
+    export GOTOOLCHAIN=local GOWORK=off GOENV=off GOOS=android GOARCH="$EXO_GOARCH" CGO_ENABLED=1
+    if [[ "$GOARCH" == arm ]]; then export GOARM=7; fi
     mode=readonly
     if [[ -f "$src/vendor/modules.txt" ]]; then mode=vendor; fi
     (
@@ -73,15 +88,17 @@ else
             -o "$tmp/helper" ./cmd/cloudflared
     )
     "$(dirname "$CC")/llvm-readelf" -h -l -W "$tmp/helper" > "$tmp/elf"
-    grep -Eq 'Machine: +AArch64' "$tmp/elf"
+    grep -Eiq "Machine: +($EXO_MACHINE)" "$tmp/elf"
     grep -Eq 'Type: +DYN' "$tmp/elf"
-    grep -Fq '/system/bin/linker64' "$tmp/elf"
+    linker=linker64
+    if [[ $GOARCH == arm || $GOARCH == 386 ]]; then linker=linker; fi
+    grep -Fq "/system/bin/$linker]" "$tmp/elf"
     mapfile -t loads < <(awk '$1=="LOAD"{print $NF}' "$tmp/elf")
     (( ${#loads[@]} > 0 ))
     for alignment in "${loads[@]}"; do
         (( alignment >= 16384 )) || { echo 'Invalid ELF alignment' >&2; exit 1; }
     done
-    install -Dm755 "$tmp/helper" "$stage/lib/arm64-v8a/libcloudflared.so"
+    install -Dm755 "$tmp/helper" "$stage/lib/$EXO_ABI/libcloudflared.so"
     docs="$stage/assets/cloudflared"
 fi
 install -Dm644 "$src/LICENSE" "$docs/LICENSE"

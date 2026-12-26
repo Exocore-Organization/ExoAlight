@@ -12,6 +12,7 @@ dry_run=false
 replace=false
 publish=false
 ssh_only=false
+main_only=false
 web=false
 lease=
 
@@ -24,14 +25,16 @@ for arg in "$@"; do
         --publish) publish=true ;;
         --web) web=true ;;
         --ssh-only) ssh_only=true ;;
+        --push-main) main_only=true ;;
         --lease=*) lease=${arg#*=} ;;
         -h|--help)
-            echo "Usage: bash scripts/release.sh [--build] [--dry-run] [--web] [--replace] [--publish | --ssh-only] [--lease=OLD_SHA]"
+            echo "Usage: bash scripts/release.sh [--build] [--dry-run] [--web] [--replace] [--publish | --ssh-only | --push-main] [--lease=OLD_SHA]"
             echo "--build builds the DEB and both signed APKs with cloudflared before verification."
-            echo "Upload all APKs, DEBs and checksums from target/dist to $repo $tag."
+            echo "Upload verified APKs, matching DEBs and checksums from target/dist to $repo $tag."
             echo "Use --dry-run for an offline preview, --replace to update changed assets."
             echo "--publish pushes main and its tag, then publishes a verified draft."
             echo "--web signs into GitHub CLI in the browser, ignoring token environment variables."
+            echo "--push-main pushes only committed main to origin. No installers or GitHub API login required."
             echo "--ssh-only pushes main and its tag without creating a release or uploading files."
             echo "--lease=OLD_SHA permits a history change only at that exact remote commit."
             exit 0 ;;
@@ -39,6 +42,9 @@ for arg in "$@"; do
     esac
 done
 
+if $main_only && { $ssh_only || $publish || $build || $web || $replace || [[ -n "$lease" ]]; }; then
+    die "Use --push-main on its own or with --dry-run."
+fi
 if $build && ! $publish; then die "Use --build with --publish, optionally adding --dry-run."; fi
 if $ssh_only && { $web || $publish || $replace; }; then
     die "Use --ssh-only separately from --web, --publish and --replace."
@@ -53,9 +59,22 @@ fi
 push_refs() {
     git -C "$root" push "${push_args[@]}" origin refs/heads/main:refs/heads/main "refs/tags/$tag:refs/tags/$tag"
 }
-if $publish || $ssh_only; then
-    [[ $(git branch --show-current) == main && -z $(git status --porcelain) ]] || die "Publish from a clean main branch."
+if $publish || $ssh_only || $main_only; then
+    [[ $(git branch --show-current) == main ]] || die "Switch to main before pushing."
+    if [[ -n $(git status --porcelain) ]]; then
+        git status --short >&2
+        die "Review and commit these changes before pushing main."
+    fi
     [[ $(git remote get-url --push origin) == "git@github.com:$repo.git" ]] || die "Check the origin SSH URL."
+    if $main_only; then
+        if $dry_run; then
+            echo "Offline preview only. Would push main at $(git rev-parse --short HEAD) to origin."
+        else
+            git push --no-follow-tags origin refs/heads/main:refs/heads/main
+        fi
+        exit 0
+    fi
+    git show-ref --verify --quiet "refs/tags/$tag" || die "Missing local tag. Run git tag -a $tag -m 'ExoAlight $tag' on the release commit."
     # Permit publishing fixes after tagging without moving the source tag.
     git merge-base --is-ancestor "refs/tags/$tag" HEAD &&
         git diff --quiet "refs/tags/$tag" HEAD -- . ':(exclude)scripts/release.sh' ':(exclude)docs/building.md' ||
@@ -73,12 +92,22 @@ if $publish || $ssh_only; then
     fi
     notes="$root/docs/releases/$tag.md"
     [[ -s "$notes" ]] || die "Missing release notes at $notes."
-    setup=false
-    source scripts/android-tools.sh
-    tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
-    aapt="$tools/aapt2"
-    [[ -x "$aapt" ]] || die "Install Android build-tools first."
 fi
+
+# Versionless APK names can survive a previous release. Inspect the actual
+# manifests and signing certificates even for uploads to an existing release.
+for crate in raster shared tools; do
+    grep -Fxq "version = \"$version\"" "$crate/Cargo.toml" || die "Version mismatch in $crate/Cargo.toml."
+done
+manifest=packaging/android/AndroidManifest.xml
+grep -Fq "android:versionName=\"$version\"" "$manifest" || die "Android and Cargo versions differ."
+code=$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$manifest")
+[[ "$code" =~ ^[1-9][0-9]*$ ]] || die "Missing Android versionCode."
+setup=false
+source scripts/android-tools.sh
+tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
+aapt="$tools/aapt2"
+[[ -x "$aapt" && -x "$tools/apksigner" ]] || die "Install Android build-tools first."
 if $build; then
     export EXOALIGHT_LOCAL_ONLY=0
     bash scripts/package-deb.sh
@@ -87,8 +116,8 @@ fi
 cd target/dist || die "Build the APK and DEB packages first."
 shopt -s nullglob
 apks=(*.apk)
-debs=(*.deb)
-(( ${#apks[@]} && ${#debs[@]} )) || die "Expected both APK and DEB files in target/dist."
+debs=(exoalight_"${version}"-*_*.deb exoalight_"${version}"_*.deb)
+(( ${#apks[@]} && ${#debs[@]} )) || die "Missing APK or DEB for $tag. Use --build --publish to build current packages."
 files=("${apks[@]}" "${debs[@]}")
 if $publish; then
     for required in ExoAlight-arm64-{release,debug}.apk APK-SHA256SUMS; do
@@ -101,32 +130,38 @@ for file in "${files[@]}"; do
     case "$file" in
         *.apk)
             unzip -tqq "$file" || die "Invalid APK: $file"
-            unzip -Z1 "$file" | grep -Fx 'lib/arm64-v8a/libcloudflared.so' >/dev/null ||
+            case "$file" in
+                ExoAlight-arm64-*) abi=arm64-v8a ;;
+                ExoAlight-armv7-*) abi=armeabi-v7a ;;
+                ExoAlight-x86-*) abi=x86 ;;
+                ExoAlight-x86_64-*) abi=x86_64 ;;
+                *) die "Unexpected APK architecture: $file" ;;
+            esac
+            unzip -Z1 "$file" | grep -Fx "lib/$abi/libcloudflared.so" >/dev/null ||
                 die "Missing cloudflared in $file. Build the full APK."
-            if $publish; then
-                info=$("$aapt" dump badging "$file")
-                package=org.exocore.exoalight
-                case "$file" in
-                    ExoAlight-arm64-release.apk) package+=.release; apk_version=$version ;;
-                    ExoAlight-arm64-debug.apk) apk_version=$version-debug ;;
-                    *) die "Unexpected APK: $file" ;;
-                esac
-                [[ "$info" == *"package: name='$package'"* && "$info" == *"versionName='$apk_version'"* ]] ||
-                    die "$file has the wrong package or version."
-                cert=$("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED verify --print-certs "$file")
-                if [[ "$apk_version" == "$version" ]]; then
-                    grep -Fxq "Signer #1 certificate SHA-256 digest: $(cat "$root/packaging/android/release-cert.sha256")" <<<"$cert" ||
-                        die "Unexpected signing identity for $file."
-                fi
+            info=$("$aapt" dump badging "$file")
+            [[ "$info" == *"native-code: '$abi'"* ]] || die "APK architecture mismatch in $file"
+            package=org.exocore.exoalight
+            case "$file" in
+                ExoAlight-*-release.apk) package+=.release; apk_version=$version ;;
+                ExoAlight-*-debug.apk) apk_version=$version-debug ;;
+                *) die "Unexpected APK: $file" ;;
+            esac
+            [[ "$info" == *"package: name='$package'"* && "$info" == *"versionCode='$code'"* && "$info" == *"versionName='$apk_version'"* ]] ||
+                die "$file has the wrong package or version."
+            cert=$("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED verify --print-certs "$file")
+            if [[ "$apk_version" == "$version" ]]; then
+                grep -Fxq "Signer #1 certificate SHA-256 digest: $(cat "$root/packaging/android/release-cert.sha256")" <<<"$cert" ||
+                    die "Unexpected signing identity for $file."
             fi ;;
         *.deb)
             dpkg-deb --fsys-tarfile "$file" | tar -tf - | grep -Fx './usr/lib/exoalight/cloudflared' >/dev/null ||
                 die "Missing cloudflared in $file. Build the full DEB."
             deb_version=$(dpkg-deb -f "$file" Version) || die "Invalid DEB: $file"
-            if $publish; then
-                [[ $(dpkg-deb -f "$file" Package) == exoalight && ( "$deb_version" == "$version" || "$deb_version" == "$version-"* ) ]] ||
-                    die "$file has the wrong package or version."
-            fi ;;
+            deb_arch=$(dpkg-deb -f "$file" Architecture)
+            [[ $(dpkg-deb -f "$file" Package) == exoalight && "$file" == "exoalight_${deb_version}_${deb_arch}.deb" &&
+                ( "$deb_version" == "$version" || "$deb_version" == "$version-"* ) ]] ||
+                die "$file has the wrong package, architecture or version." ;;
     esac
 done
 

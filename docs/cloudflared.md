@@ -19,7 +19,7 @@ curl and a working HTTPS connection. It does not start a tunnel. If you
 already installed the helper in `~/.local/bin`, choose **Check again**.
 The editor checks both locations even when the launcher omits them from PATH.
 
-Select **Start temporary tunnel** to share the active project, then use
+Select **Start temporary tunnel** to share your project library with a trusted client. Use
 **Test remote** to verify the connection. A local MCP test checks only the
 loopback listener. To end remote access, press **Stop tunnel**.
 
@@ -48,7 +48,7 @@ and notices. To inspect the generated artifacts, run
 
 ```sh
 unzip -Z1 target/dist/ExoAlight-arm64-release.apk | grep cloudflared
-dpkg-deb -c target/dist/exoalight_0.4.0-1_amd64.deb | grep cloudflared
+dpkg-deb -c target/dist/exoalight_0.5.0-1_amd64.deb | grep cloudflared
 ```
 
 ## Offline builds

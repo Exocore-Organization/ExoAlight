@@ -60,16 +60,24 @@ dependencies, Windows builds, and Android setup.
 
 | Platform | Build command | Output in `target/dist/` |
 | --- | --- | --- |
+| Android, four debug APKs | `bash scripts/package-apk.sh --setup --preview --arch=all` | `preview/ExoAlight-*-debug.apk` |
 | Android ARM64, development | `bash scripts/package-apk.sh --debug` | `ExoAlight-arm64-debug.apk` |
 | Android ARM64, signed release | `bash scripts/package-apk.sh --release` | `ExoAlight-arm64-release.apk` |
-| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.4.0-1_amd64.deb` |
+| Debian amd64 | `bash scripts/package-deb.sh` | `exoalight_0.5.0-1_amd64.deb` |
 | Windows x64 | `./scripts/package-exe.ps1` in Developer PowerShell | `ExoAlight.exe` |
 
 On the signing machine, `bash scripts/package-apk.sh` builds **both APKs**
 and writes `APK-SHA256SUMS`. On a fresh checkout, start with
 `bash scripts/package-apk.sh --setup --debug`.
 
-The ARM64 APKs require Android 9 or newer and Vulkan 1.1. Debug and Release
+Use [preview builds](docs/building.md#additional-cpu-architectures) to test
+ARM and x86 devices in 32-bit and 64-bit variants. The preview scripts check
+that the editor contains **Magnetic • ILLIT** and its cover. Open **Templates**
+to start an editable copy with its audio, markers and font, even offline.
+
+The APKs require Android 9 or newer with OpenGL ES 3.0 or compatible Vulkan 1.1 graphics.
+[Startup checks](docs/building.md#graphics-startup) choose the renderer before loading the workspace.
+Debug and Release
 can run side by side and keep separate project libraries and settings.
 Android uses the device’s video codecs and a built-in GIF encoder, so you
 can preview clips and export without installing FFmpeg.
@@ -94,6 +102,35 @@ local URL and test the connection. Point a trusted local MCP client at
 Read the [live tool guide](http://127.0.0.1:20343/mcp/docs) while the editor
 is open, or see the [stdio setup](app/README.md#standard-inputoutput).
 
+Ask the client to read [the editing skill](mcp/skills/SKILL.md) with
+`skill_read` before editing. The [gallery walkthrough](mcp/skills/gallery.md)
+builds a framed sunset with editable shapes, vector hills, animated text
+and a focus effect. The same guides are available at `/mcp/skills/` and
+`/mcp/skills/gallery` in the running editor.
+
+Use `media_list` to find photos, videos, audio clips and fonts already in the
+active project. The [transfer guide](mcp/docs/transfer.md) covers uploads
+and downloading the editable project. With the local editor running,
+`bash scripts/projects.sh media` prints the inventory and project ID.
+For an original file on your computer, run
+`bash scripts/projects.sh upload "clip.mp4"` to keep it in
+`~/exocore/ExoAlight/Media`. Give the returned `asset_id` to the editor
+client. To add just the soundtrack to the active project at frame zero,
+use `bash scripts/projects.sh soundtrack "clip.mp4" 0`. This also accepts
+MP3 and AAC M4A files. For video already on the timeline, use
+`audio_extract` to avoid doubling its audio. See `/mcp/skills/media` for
+the complete workflow. Saved originals survive project deletion.
+
+Run `bash scripts/projects.sh download ACTIVE_ID > copy.zip` with the project ID
+and a fresh destination. The editor releases its temporary ZIP on the last
+chunk. The copy you redirect to disk stays until you remove it.
+
+The [three-shot example](mcp/skills/cuts.md) shows how to time separate layers,
+group related layers, and animate Box Blur and Hue Shift. Get it from
+`/mcp/skills/cuts` or call `skill_read` with topic `cuts`. Use `timeline_review`
+to flag gaps and layers with identical timing. Pass `compare_layer_id` to
+`project_preview` to measure the pixels changed by a layer’s effects.
+
 Try asking your client to duplicate the active project, add a title on the
 first marker, and animate it over 12 frames. You can watch the edits appear
 in the editor and keep the original project intact.
@@ -108,7 +145,10 @@ tunnel** under **Cloudflare**. Test the remote connection in that section.
 On Linux, you can [install cloudflared](docs/cloudflared.md) from the panel
 if the helper is missing. Read the [connection guide](app/README.md#mcp-access)
 before sharing access. On Android, allow notifications to keep MCP active
-when switching apps. The notification includes a stop action.
+when switching apps or removing the editor from Recents. Tap the notification
+to resume editing. **Force close** ends the editor, MCP and the temporary tunnel.
+Android can still stop the service. Use **Copy URL** to connect without a separate token. **Copy docs** opens access
+to the guide. Both links include the private path and grant project access.
 
 Home checks GitHub for a newer stable release at startup. Choose **Later**
 to keep working or **Update Now** to open the release page. To check again,

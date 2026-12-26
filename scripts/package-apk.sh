@@ -1,21 +1,52 @@
 #!/bin/bash
-# ARM64 Android packages. Builds the same egui renderer, without a WebView.
+# Per-ABI Android packages. Builds the same egui renderer, without a WebView.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-variant=both
+variant=
+preview=()
+arch=arm64
 setup=false
 for option in "$@"; do
     case "$option" in
         --setup) setup=true ;;
+        --preview) preview=(--preview) ;;
+        --arch=arm64|--arch=armv7|--arch=x86|--arch=x86_64|--arch=all) arch=${option#*=} ;;
         --debug|--release|--both) variant=${option#--} ;;
-        *) echo "Usage: scripts/package-apk.sh [--setup] [--debug|--release|--both]" >&2; exit 2 ;;
+        *) echo "Usage: scripts/package-apk.sh [--setup] [--preview] [--arch=arm64|armv7|x86|x86_64|all] [--debug|--release|--both]" >&2; exit 2 ;;
     esac
 done
+if [[ -z "$variant" ]]; then
+    variant=both
+    if (( ${#preview[@]} )); then variant=debug; fi
+fi
+if [[ "$arch" == all ]]; then
+    failed=()
+    for cpu in arm64 armv7 x86 x86_64; do
+        opts=("--arch=$cpu" "--$variant" "${preview[@]}")
+        if $setup; then opts+=(--setup); fi
+        if ! bash scripts/package-apk.sh "${opts[@]}"; then failed+=("$cpu"); fi
+    done
+    if (( ${#failed[@]} )); then
+        echo "Could not build: ${failed[*]}. Successful builds are still available." >&2
+        exit 1
+    fi
+    exit 0
+fi
+case "$arch" in
+    arm64) abi=arm64-v8a; triple=aarch64-linux-android; goarch=arm64; machine=AArch64 ;;
+    armv7) abi=armeabi-v7a; triple=armv7-linux-androideabi; goarch=arm; machine=ARM ;;
+    x86) abi=x86; triple=i686-linux-android; goarch=386; machine='Intel 80386' ;;
+    x86_64) abi=x86_64; triple=x86_64-linux-android; goarch=amd64; machine='Advanced Micro Devices X86-64|x86-64' ;;
+esac
 source scripts/android-tools.sh
+if ! compgen -G "$(rustc --target "$triple" --print target-libdir)/libstd-*.rlib" >/dev/null; then
+    echo "$arch requires the Rust target $triple. Retry with --setup." >&2
+    exit 1
+fi
 if [[ "$variant" == both ]]; then
-    bash scripts/package-apk.sh --release
-    bash scripts/package-apk.sh --debug
+    bash scripts/package-apk.sh --release "--arch=$arch" "${preview[@]}"
+    bash scripts/package-apk.sh --debug "--arch=$arch" "${preview[@]}"
     exit 0
 fi
 sdk="$ANDROID_HOME"
@@ -23,27 +54,29 @@ ndk="$ANDROID_NDK_HOME"
 tools="$sdk/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
 platform="$sdk/platforms/android-35/android.jar"
 llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
-export CC_aarch64_linux_android="$llvm/aarch64-linux-android28-clang"
-export CXX_aarch64_linux_android="$CC_aarch64_linux_android++"
-export AR_aarch64_linux_android="$llvm/llvm-ar"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+clang="$llvm/${triple/armv7-/armv7a-}28-clang"
+target_key=${triple//-/_}
+export "CC_$target_key=$clang" "CXX_$target_key=$clang++" "AR_$target_key=$llvm/llvm-ar"
+export "CARGO_TARGET_${target_key^^}_LINKER=$clang"
+export EXO_ABI="$abi" EXO_CLANG="$clang" EXO_GOARCH="$goarch" EXO_MACHINE="$machine"
 export CARGO_TARGET_DIR="$root/target"
-for tool in "$platform" "$tools"/{aapt2,d8,zipalign,apksigner} "$CC_aarch64_linux_android"; do
+for tool in "$platform" "$tools"/{aapt2,d8,zipalign,apksigner} "$clang"; do
     [[ -f "$tool" ]] || { echo "Missing $tool" >&2; exit 1; }
 done
 out="$root/target/dist"
+if (( ${#preview[@]} )); then out="$out/preview"; fi
 if [ "${EXOALIGHT_LOCAL_ONLY:-0}" = 1 ]; then out="$out/local-only"; fi
 src="$root/packaging/android"
 mkdir -p "$out"
 tmp=$(mktemp -d "$root/target/apk.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp"/{classes,lib/arm64-v8a}
+mkdir -p "$tmp"/{classes,lib/$abi}
 bash scripts/cloudflared.sh android "$tmp"
 # Keep the original test ID updatable, including its app-specific storage.
 id=org.exocore.exoalight
 activity="$id.EditorActivity"
 manifest="$tmp/AndroidManifest.xml"
-build=(cargo rustc --locked -p exoalight-app --target aarch64-linux-android --lib --crate-type cdylib)
+build=(cargo rustc --locked -p exoalight-app --target "$triple" --lib --crate-type cdylib)
 link=()
 if [[ "$variant" == release ]]; then
     id+=.release
@@ -75,26 +108,28 @@ else
 fi
 
 so=libexoalight_app.so
-cp "target/aarch64-linux-android/$variant/$so" "$tmp/lib/arm64-v8a/"
+cp "target/$triple/$variant/$so" "$tmp/lib/$abi/"
 cd "$tmp"
 if [[ "$variant" == debug ]]; then
     # Keep full Rust symbols in target/ for LLDB without bloating the APK.
-    "$llvm/llvm-strip" --strip-debug "lib/arm64-v8a/$so"
+    "$llvm/llvm-strip" --strip-debug "lib/$abi/$so"
 fi
-"$llvm/llvm-nm" -D "lib/arm64-v8a/$so" > symbols
+"$llvm/llvm-nm" -D "lib/$abi/$so" > symbols
 grep -w ANativeActivity_onCreate symbols
-grep -w Java_org_exocore_exoalight_EditorActivity_bind symbols
+for method in bind checkpoint startListener stopListener tunnelCommand serviceState; do
+    grep -w "Java_org_exocore_exoalight_EditorActivity_${method}" symbols
+done
 "$tools/aapt2" compile --dir "$src/res" -o resources.zip
 "$tools/aapt2" link -I "$platform" --manifest "$manifest" "${link[@]}" -o base.apk resources.zip
 javac --release 11 -classpath "$platform" -d classes "$src"/*.java
 "$tools/d8" "--$variant" --lib "$platform" --min-api 28 --output . classes/org/exocore/exoalight/*.class
-payload=(classes.dex "lib/arm64-v8a/$so")
+payload=(classes.dex "lib/$abi/$so")
 if [[ ${EXOALIGHT_LOCAL_ONLY:-0} != 1 ]]; then
-    payload+=(lib/arm64-v8a/libcloudflared.so assets/cloudflared/{LICENSE,NOTICE})
+    payload+=(lib/$abi/libcloudflared.so assets/cloudflared/{LICENSE,NOTICE})
 fi
 zip -q base.apk "${payload[@]}"
 "$tools/zipalign" -P 16 -f 4 base.apk aligned.apk
-apk="$tmp/ExoAlight-arm64-$variant.apk"
+apk="$tmp/ExoAlight-$arch-$variant.apk"
 # The SDK wrapper prepends one dash to -J arguments. Scope native access to apksigner.
 signer=("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED)
 "${signer[@]}" sign "${signing[@]}" --out "$apk" aligned.apk
@@ -107,7 +142,7 @@ fi
 "$tools/aapt2" dump badging "$apk" > badging
 grep -F "package: name='$id'" badging
 grep -F "launchable-activity: name='$activity'" badging
-grep -F "native-code: 'arm64-v8a'" badging
+grep -F "native-code: '$abi'" badging
 grep -E "^application-icon-[0-9]+:" badging
 if [[ "$variant" == debug ]]; then
     grep -q '^application-debuggable' badging
@@ -120,11 +155,14 @@ else
     grep -Fx "application-label:'ExoAlight'" badging
 fi
 unzip -tq "$apk"
+if (( ${#preview[@]} )); then
+    python3 "$root/scripts/check-template.py" "$abi" "lib/$abi/$so"
+fi
 mv "$apk" "$out/"
 # Keep the manifest current even when rebuilding just one variant.
 (
     cd "$out"
-    for file in ExoAlight-arm64-{debug,release}.apk; do
+    for file in ExoAlight-*.apk; do
         if [[ -f "$file" ]]; then sha256sum "$file"; fi
     done
 ) > "$tmp/APK-SHA256SUMS"

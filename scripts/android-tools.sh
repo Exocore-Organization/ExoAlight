@@ -52,4 +52,4 @@ if (( ${#packages[@]} )); then
     # Leave SDK license decisions to the builder at the terminal.
     "$manager" --sdk_root="$ANDROID_HOME" "${packages[@]}"
 fi
-rustup target add aarch64-linux-android
+rustup target add "${triple:-aarch64-linux-android}"
