@@ -70,6 +70,12 @@ On a configured signing machine with the Android release key and Debian
 cross-toolchains, `bash scripts/release.sh --build --publish` builds four
 Android ABIs in Debug and Release plus the i386 and amd64 Debian packages,
 verifies them and publishes.
+
+The manual Native test packages workflow also produces optimized unsigned
+Release APKs for all four ABIs. After downloading those artifacts into
+`target/dist/ci-release/`, run `bash scripts/sign-apk-matrix.sh`; it checks
+the manifest, ABI, alignment and original signing fingerprint before writing
+the signed installers to `target/dist/`. The private signing key stays local.
 Add `--dry-run` to build and check the packages without publishing. When you
 already have the packages, run the offline preview before publishing.
 

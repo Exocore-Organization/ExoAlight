@@ -52,6 +52,31 @@ jobs:
           path: target/dist/preview/ExoAlight-${{ matrix.arch }}-debug.apk
           if-no-files-found: error
 
+  android-release-unsigned:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, armv7, x86, x86_64]
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build optimized unsigned ${{ matrix.arch }} release APK
+        run: |
+          rustup update stable
+          rustup default stable
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoAlight-release-unsigned-${{ matrix.arch }}
+          path: target/dist/preview/ExoAlight-${{ matrix.arch }}-release-unsigned.apk
+          if-no-files-found: error
+
   linux-deb:
     strategy:
       fail-fast: false

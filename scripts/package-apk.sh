@@ -7,23 +7,30 @@ variant=
 preview=()
 arch=arm64
 setup=false
+unsigned_release=false
 for option in "$@"; do
     case "$option" in
         --setup) setup=true ;;
         --preview) preview=(--preview) ;;
+        --unsigned-release) unsigned_release=true ;;
         --arch=arm64|--arch=armv7|--arch=x86|--arch=x86_64|--arch=all) arch=${option#*=} ;;
         --debug|--release|--both) variant=${option#--} ;;
-        *) echo "Usage: scripts/package-apk.sh [--setup] [--preview] [--arch=arm64|armv7|x86|x86_64|all] [--debug|--release|--both]" >&2; exit 2 ;;
+        *) echo "Usage: scripts/package-apk.sh [--setup] [--preview] [--arch=arm64|armv7|x86|x86_64|all] [--debug|--release|--both] [--unsigned-release]" >&2; exit 2 ;;
     esac
 done
 if [[ -z "$variant" ]]; then
     variant=both
     if (( ${#preview[@]} )); then variant=debug; fi
 fi
+if $unsigned_release && [[ "$variant" != release ]]; then
+    echo "--unsigned-release requires --release." >&2
+    exit 2
+fi
 if [[ "$arch" == all ]]; then
     failed=()
     for cpu in arm64 armv7 x86 x86_64; do
         opts=("--arch=$cpu" "--$variant" "${preview[@]}")
+        if $unsigned_release; then opts+=(--unsigned-release); fi
         if $setup; then opts+=(--setup); fi
         if ! bash scripts/package-apk.sh "${opts[@]}"; then failed+=("$cpu"); fi
     done
@@ -81,16 +88,18 @@ build=(cargo rustc --locked -p exoalight-app --target "$triple" --lib --crate-ty
 link=()
 if [[ "$variant" == release ]]; then
     id+=.release
-    key="$HOME/.local/share/ExoAlight/signing/release.p12"
-    pass="$HOME/.config/ExoAlight/release.pass"
-    if [[ ! -r "$key" || ! -r "$pass" ]]; then
-        echo "Missing release signing files. Use --debug for a development build or restore the original signing identity." >&2
-        exit 1
+    if ! $unsigned_release; then
+        key="$HOME/.local/share/ExoAlight/signing/release.p12"
+        pass="$HOME/.config/ExoAlight/release.pass"
+        if [[ ! -r "$key" || ! -r "$pass" ]]; then
+            echo "Missing release signing files. Use --debug for a development build or restore the original signing identity." >&2
+            exit 1
+        fi
+        signing=(--ks "$key" --ks-key-alias exoalight --ks-pass "file:$pass")
+        # Refuse other signing identities before building or modifying the APK.
+        keytool -exportcert -keystore "$key" -storepass:file "$pass" -alias exoalight |
+            sha256sum | cut -d' ' -f1 | cmp - "$src/release-cert.sha256"
     fi
-    signing=(--ks "$key" --ks-key-alias exoalight --ks-pass "file:$pass")
-    # Refuse other signing identities before building or modifying the APK.
-    keytool -exportcert -keystore "$key" -storepass:file "$pass" -alias exoalight |
-        sha256sum | cut -d' ' -f1 | cmp - "$src/release-cert.sha256"
     cp "$src/AndroidManifest.xml" "$manifest"
     link+=(--rename-manifest-package "$id" --rename-resources-package "$id")
     "${build[@]}" --release
@@ -131,13 +140,18 @@ fi
 zip -q base.apk "${payload[@]}"
 "$tools/zipalign" -P 16 -f 4 base.apk aligned.apk
 apk="$tmp/ExoAlight-$arch-$variant.apk"
+if $unsigned_release; then apk="$tmp/ExoAlight-$arch-release-unsigned.apk"; fi
 # The SDK wrapper prepends one dash to -J arguments. Scope native access to apksigner.
 signer=("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED)
-"${signer[@]}" sign "${signing[@]}" --out "$apk" aligned.apk
-"${signer[@]}" verify --verbose --print-certs "$apk" > verified
-grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' verified
-if [[ "$variant" == release ]]; then
-    grep -Fx "Signer #1 certificate SHA-256 digest: $(cat "$src/release-cert.sha256")" verified
+if $unsigned_release; then
+    cp aligned.apk "$apk"
+else
+    "${signer[@]}" sign "${signing[@]}" --out "$apk" aligned.apk
+    "${signer[@]}" verify --verbose --print-certs "$apk" > verified
+    grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' verified
+    if [[ "$variant" == release ]]; then
+        grep -Fx "Signer #1 certificate SHA-256 digest: $(cat "$src/release-cert.sha256")" verified
+    fi
 fi
 "$tools/zipalign" -c -P 16 4 "$apk"
 "$tools/aapt2" dump badging "$apk" > badging
