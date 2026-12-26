@@ -72,10 +72,11 @@ Android ABIs in Debug and Release plus the i386 and amd64 Debian packages,
 verifies them and publishes.
 
 The manual Native test packages workflow also produces optimized unsigned
-Release APKs for all four ABIs. After downloading those artifacts into
-`target/dist/ci-release/`, run `bash scripts/sign-apk-matrix.sh`; it checks
-the manifest, ABI, alignment and original signing fingerprint before writing
-the signed installers to `target/dist/`. The private signing key stays local.
+Release APKs and test Debug APKs for all four ABIs. Download the release
+artifacts into `target/dist/ci-release/` and debug artifacts into
+`target/dist/ci-debug/`, then run `bash scripts/sign-apk-matrix.sh`. It checks
+the manifest, ABI, alignment and signing fingerprints before writing signed
+installers to `target/dist/`. Both private keystores stay local.
 Add `--dry-run` to build and check the packages without publishing. When you
 already have the packages, run the offline preview before publishing.
 
