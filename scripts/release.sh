@@ -29,7 +29,7 @@ for arg in "$@"; do
         --lease=*) lease=${arg#*=} ;;
         -h|--help)
             echo "Usage: bash scripts/release.sh [--build] [--dry-run] [--web] [--replace] [--publish | --ssh-only | --push-main] [--lease=OLD_SHA]"
-            echo "--build builds the DEB and both signed APKs with cloudflared before verification."
+            echo "--build builds i386/amd64 DEBs and all four Android ABIs (debug and release)."
             echo "Upload verified APKs, matching DEBs and checksums from target/dist to $repo $tag."
             echo "Use --dry-run for an offline preview, --replace to update changed assets."
             echo "--publish pushes main and its tag, then publishes a verified draft."
@@ -110,8 +110,8 @@ aapt="$tools/aapt2"
 [[ -x "$aapt" && -x "$tools/apksigner" ]] || die "Install Android build-tools first."
 if $build; then
     export EXOALIGHT_LOCAL_ONLY=0
-    bash scripts/package-deb.sh
-    bash scripts/package-apk.sh --both
+    bash scripts/package-deb.sh --arch=x86
+    bash scripts/package-apk.sh --setup --both --arch=all
 fi
 cd target/dist || die "Build the APK and DEB packages first."
 shopt -s nullglob
@@ -119,6 +119,14 @@ apks=(*.apk)
 debs=(exoalight_"${version}"-*_*.deb exoalight_"${version}"_*.deb)
 (( ${#apks[@]} && ${#debs[@]} )) || die "Missing APK or DEB for $tag. Use --build --publish to build current packages."
 files=("${apks[@]}" "${debs[@]}")
+for arch in armv7 arm64 x86 x86_64; do
+    for variant in debug release; do
+        [[ -f "ExoAlight-$arch-$variant.apk" ]] || die "Missing $arch $variant APK. Build all four Android ABIs before release."
+    done
+done
+for arch in amd64 i386; do
+    [[ -f "exoalight_${version}-1_${arch}.deb" ]] || die "Missing $arch Debian package. Build both i386 and amd64 DEBs before release."
+done
 if $publish; then
     for required in ExoAlight-arm64-{release,debug}.apk APK-SHA256SUMS; do
         [[ -f "$required" ]] || die "Missing $required. Run scripts/package-apk.sh."

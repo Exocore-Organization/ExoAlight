@@ -66,8 +66,10 @@ version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
 Tag the clean main commit locally. The script allows later changes only
 to this guide and the release script itself. For example, use
 `git tag -a v0.5.0 -m "ExoAlight v0.5.0"` if the tag does not yet exist.
-On a configured signing machine, `bash scripts/release.sh --build --publish`
-builds all three packages with the tunnel helper, verifies them and publishes.
+On a configured signing machine with the Android release key and Debian
+cross-toolchains, `bash scripts/release.sh --build --publish` builds four
+Android ABIs in Debug and Release plus the i386 and amd64 Debian packages,
+verifies them and publishes.
 Add `--dry-run` to build and check the packages without publishing. When you
 already have the packages, run the offline preview before publishing.
 
@@ -185,13 +187,27 @@ Each APK is written separately under `target/dist`. Install the one matching
 the phone or emulator. Run the manual Native test packages workflow to build
 debug packages for all four targets without the release key.
 
-For Debian, run `bash scripts/package-deb.sh` inside a matching native
-Debian environment for amd64, arm64, i386 or armhf. The Debian architecture
-must match the Rust host and system libraries. The 32-bit variants need Go
-with support for the pinned Cloudflare source tree. The packaging script
-builds that helper from the verified source on 32-bit systems. Use the
-native system's package dependencies for ALSA and graphics. A 64-bit Linux
-package cannot be converted to a 32-bit build by renaming the file.
+Release builds publish eight distinct APKs: `ExoAlight-armv7-{debug,release}.apk`
+for 32-bit ARM, `ExoAlight-arm64-{debug,release}.apk` for 64-bit ARM,
+`ExoAlight-x86-{debug,release}.apk` for 32-bit Intel/AMD, and
+`ExoAlight-x86_64-{debug,release}.apk` for 64-bit Intel/AMD. Each APK carries
+only its named ABI, so Android can install the matching build directly.
+
+For Debian x86 packages, `bash scripts/package-deb.sh --arch=x86` builds
+`amd64` and `i386` separately. The 64-bit `amd64` Debian package is the
+Linux `x86_64` build; Debian does not use `x86_64` as a second architecture
+name. The 32-bit package is compiled for `i686` and is named `i386`.
+Cross-building i386 from amd64 needs the Rust target, GCC multilib (`gcc -m32`),
+and i386 development libraries for ALSA, X11, Wayland, EGL and GLES. The
+manual Native test packages workflow installs these and builds both DEBs.
+On Debian amd64, enable the i386 package architecture first, then install
+`gcc-multilib`, `libc6-dev-i386` and the matching `:i386` development packages
+listed in that workflow; install `i686-unknown-linux-gnu` with rustup.
+`--arch=amd64`, `--arch=i386`, `--arch=arm64` and `--arch=armhf` also select
+individual package targets. ARM Debian packages require their matching
+native host or configured cross compiler and target libraries. The 32-bit
+Cloudflare helper uses the pinned Go toolchain and verified upstream source.
+A 64-bit Linux package cannot be converted to a 32-bit build by renaming it.
 
 ## Launcher icons
 

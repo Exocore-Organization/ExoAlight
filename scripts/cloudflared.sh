@@ -44,17 +44,21 @@ tar xzf "$cache/source.tar.gz" --no-same-owner -C "$tmp"
 src="$tmp/cloudflared-$version"
 [[ -s "$src/LICENSE" ]] || { echo "Missing upstream LICENSE" >&2; exit 1; }
 if [[ "$platform" == deb ]]; then
-    arch=$(dpkg --print-architecture)
+    arch=${3:-$(dpkg --print-architecture)}
     if [[ "$arch" == i386 || "$arch" == armhf ]]; then
-        # Both 32-bit builds use the verified source archive above.
-        command -v go >/dev/null || { echo "Install Go for the 32-bit tunnel helper." >&2; exit 1; }
-        export CGO_ENABLED=0 GOOS=linux GOARCH=386 GOWORK=off
+        # Both 32-bit builds use the verified source archive and pinned Go toolchain.
+        go_archive=go1.27.5.linux-amd64.tar.gz
+        fetch "https://go.dev/dl/$go_archive" "$go_archive" \
+            174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+        tar xzf "$cache/$go_archive" --no-same-owner -C "$tmp"
+        export GOROOT="$tmp/go" GOCACHE="$cache/go-build" GOPATH="$cache/go-path"
+        export GOTOOLCHAIN=local GOWORK=off GOENV=off GOOS=linux GOARCH=386 CGO_ENABLED=0
         if [[ "$arch" == armhf ]]; then export GOARCH=arm GOARM=7; fi
         (
             cd "$src"
             mode=readonly
             if [[ -f vendor/modules.txt ]]; then mode=vendor; fi
-            go build -p 2 -trimpath -buildvcs=false -mod="$mode" -ldflags "-s -w -X main.Version=$version" -o "$tmp/helper" ./cmd/cloudflared
+            "$GOROOT/bin/go" build -p 2 -trimpath -buildvcs=false -mod="$mode" -ldflags "-s -w -X main.Version=$version" -o "$tmp/helper" ./cmd/cloudflared
         )
         install -Dm755 "$tmp/helper" "$stage/usr/lib/exoalight/cloudflared"
     else

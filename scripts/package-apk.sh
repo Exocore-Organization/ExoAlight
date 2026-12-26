@@ -60,6 +60,7 @@ export "CC_$target_key=$clang" "CXX_$target_key=$clang++" "AR_$target_key=$llvm/
 export "CARGO_TARGET_${target_key^^}_LINKER=$clang"
 export EXO_ABI="$abi" EXO_CLANG="$clang" EXO_GOARCH="$goarch" EXO_MACHINE="$machine"
 export CARGO_TARGET_DIR="$root/target"
+export CARGO_BUILD_JOBS="${EXOALIGHT_BUILD_JOBS:-2}"
 for tool in "$platform" "$tools"/{aapt2,d8,zipalign,apksigner} "$clang"; do
     [[ -f "$tool" ]] || { echo "Missing $tool" >&2; exit 1; }
 done
