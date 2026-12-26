@@ -657,6 +657,13 @@ fn starter(index: usize) -> Project {
     p
 }
 fn example(index: usize) -> Result<Project, String> {
+    if index == 4 + PRESETS.len() {
+        let mut project = crate::templates::magnetic()?;
+        project
+            .metadata
+            .insert("exoalign.library.template".into(), true.into());
+        return Ok(project);
+    }
     let mut project = starter(index);
     if let Some(i) = index.checked_sub(4) {
         let key = PRESETS.get(i).ok_or("Unknown preset")?;
@@ -725,7 +732,7 @@ fn info(ctx: &egui::Context, app: &mut MotionApp, page: &str) {
             let items:&[(&str,&str)]=match page{
                 "Privacy Settings"=>&[
                     ("Project storage","Projects and embedded images are saved on the computer running ExoAlight. Items in Trash stay there until restored."),
-                    ("Local access","The native app and connected MCP clients share the active project. Only connect clients you trust."),
+                    ("Local access","Connected MCP clients can open and edit projects, upload assets and download previews. Only share access with clients you trust."),
                     ("Analytics and profiling","This editor does not send usage or advertising profiles to third parties.")],
                 "Open Source Libraries"=>&[
                     ("Interface","egui and eframe"),("Files and graphics","image, serde, serde_json, base64 and rfd"),("Fonts","Inter, Lora and JetBrains Mono. See the bundled SIL Open Font License files.")],
@@ -773,6 +780,9 @@ fn preset_cards(ui: &mut Ui, app: &mut MotionApp, compact: bool) {
     let all = !compact && app.feed.show_all;
     let q = app.search_text.trim().to_lowercase();
     let mut items = vec![];
+    if "magnetic • illit music".contains(&q) {
+        items.push((PRESETS.len(), "Magnetic • ILLIT", "MUSIC"));
+    }
     for (i, (title, label)) in TEMPLATES.iter().enumerate() {
         if format!("{title} {label}").to_lowercase().contains(&q) {
             items.push((i, *title, *label));
@@ -809,7 +819,13 @@ fn preset_cards(ui: &mut Ui, app: &mut MotionApp, compact: bool) {
                     let pen = ui.painter_at(r);
                     pen.rect_filled(r, 11, p.panel);
                     let image = Rect::from_min_size(r.min, vec2(w, image_height));
-                    crate::gallery::tile(ui, image, PRESETS[i], "", false);
+                    crate::gallery::tile(
+                        ui,
+                        image,
+                        PRESETS.get(i).copied().unwrap_or("magnetic-illit"),
+                        "",
+                        false,
+                    );
                     if !compact {
                         let tag = Rect::from_min_size(r.min + vec2(12., 86.), vec2(68., 18.));
                         pen.rect_filled(tag, 4, p.upload_bg);
@@ -1284,6 +1300,18 @@ mod tests {
             assert_eq!(app.library.confirming_count(), None);
         }
     }
+    #[test]
+    fn magnetic_template_includes_editable_layers_audio_and_markers() {
+        let p = example(4 + PRESETS.len()).unwrap();
+        assert!(p
+            .tracks
+            .iter()
+            .any(|t| t.kind == exoalight_shared::project::TrackKind::Audio));
+        let mut s = EditorState::new(p, None);
+        assert!(s.layers.len() > 5 && s.markers.len() > 10);
+        s.sync_project().unwrap();
+    }
+
     #[test]
     fn templates_reopen_with_effects() {
         for i in 0..PRESETS.len() {

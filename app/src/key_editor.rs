@@ -176,20 +176,37 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
         .collect();
     times.sort_by(f32::total_cmp);
     let count = state.key_selection.as_ref().unwrap().times.len();
-    ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
-    ui.spacing_mut().interact_size.y = 30.;
+    let roomy = ui.clip_rect().bottom() - ui.cursor().top() >= 199.;
+    let control_h = if roomy { 38. } else { 32. };
+    ui.spacing_mut().item_spacing = Vec2::new(4., if roomy { 7. } else { 4. });
+    ui.spacing_mut().interact_size.y = if roomy { 34. } else { 28. };
+    ui.spacing_mut().button_padding.x = 6.;
     let width = ui.available_width();
     ui.horizontal(|ui| {
+        let summary = if width < 284. {
+            format!("{count}/{}", times.len())
+        } else {
+            format!("{count} of {} selected", times.len())
+        };
         ui.label(
-            egui::RichText::new(format!("{count} selected"))
+            egui::RichText::new(summary)
                 .size(11.)
-                .strong(),
+                .strong()
+                .color(if count > 0 {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                }),
         );
         let all = count == times.len();
         if ui
             .add_enabled(
                 !times.is_empty(),
-                egui::Button::new(if all { "None" } else { "All keys" }),
+                egui::Button::new(
+                    egui::RichText::new(if all { "None" } else { "All keys" }).size(12.),
+                )
+                .fill(palette.surface)
+                .corner_radius(7.),
             )
             .clicked()
         {
@@ -202,7 +219,11 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button(egui::RichText::new("Done").color(palette.accent))
+                .add(
+                    egui::Button::new(egui::RichText::new("Done").strong().color(palette.ink))
+                        .fill(palette.mint)
+                        .corner_radius(8.),
+                )
                 .clicked()
             {
                 state.key_selection = None;
@@ -215,13 +236,40 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     if times.is_empty() {
         ui.add_space(8.);
-        ui.label("No keys on this track. Tap Done and use the diamond to add one.");
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("No keyframes on this channel").strong());
+            let active = state.selected().is_some_and(|l| {
+                state.playhead_sec >= l.start_sec && state.playhead_sec < l.end_sec
+            });
+            if ui
+                .add_enabled(
+                    active,
+                    egui::Button::new(
+                        egui::RichText::new("+  Add at playhead").color(palette.accent),
+                    )
+                    .min_size(Vec2::new(width.min(230.), 40.))
+                    .fill(palette.accent_soft),
+                )
+                .clicked()
+            {
+                crate::inspector::keyframe(state);
+                state.key_selection = Some(Default::default());
+                state.pick_key((state.playhead_sec * fps).round() / fps);
+            }
+            if !active {
+                ui.weak("Move the playhead inside the layer.");
+            }
+        });
         return;
     }
     let mut pick = None;
     egui::ScrollArea::horizontal()
-        .id_salt(("key-list", state.transform_channel as u8))
-        .max_height(38.)
+        .id_salt((
+            "key-list",
+            &state.selected_layer,
+            state.transform_channel as u8,
+        ))
+        .max_height(control_h + 3.)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 for time in times {
@@ -239,14 +287,15 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
                             palette.text
                         }),
                     )
-                    .min_size(Vec2::new(46., 34.))
+                    .min_size(Vec2::new(50., control_h))
+                    .corner_radius(8.)
                     .fill(if selected {
                         palette.mint
                     } else {
                         palette.surface
                     });
                     if (time - state.playhead_sec).abs() < 0.5 / fps {
-                        button = button.stroke(egui::Stroke::new(1.5, palette.text));
+                        button = button.stroke(egui::Stroke::new(1.5, palette.accent));
                     }
                     if ui.add(button).clicked() {
                         pick = Some(time);
@@ -261,11 +310,19 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     let mut edit = None;
     ui.add_enabled_ui(!selection.times.is_empty(), |ui| {
         ui.horizontal(|ui| {
-            if ui.add_sized([42., 34.], egui::Button::new("−1f")).clicked() {
+            if ui
+                .add_sized(
+                    [42., control_h],
+                    egui::Button::new("−1f").fill(palette.card),
+                )
+                .clicked()
+            {
                 edit = Some(Edit::Shift(-1));
             }
-            let (rect, drag) =
-                ui.allocate_exact_size(Vec2::new(width - 92., 34.), Sense::click_and_drag());
+            let (rect, drag) = ui.allocate_exact_size(
+                Vec2::new((width - 92.).max(1.), control_h),
+                Sense::click_and_drag(),
+            );
             let delta = drag_frames(&drag, 6.);
             let label = delta.map_or_else(|| "Drag to shift".into(), |n| format!("{n:+} frames"));
             ui.painter().rect_filled(
@@ -274,9 +331,23 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
                 if drag.dragged() {
                     palette.accent_soft
                 } else {
-                    palette.surface
+                    palette.card
                 },
             );
+            for side in [-1., 1.] {
+                let center = rect.center() + Vec2::X * (rect.width() / 2. - 13.) * side;
+                if rect.width() >= 135. {
+                    for dy in [-4., 4.] {
+                        ui.painter().line_segment(
+                            [
+                                center + Vec2::X * side * 2.,
+                                center + Vec2::new(-side * 2., dy),
+                            ],
+                            egui::Stroke::new(1.5, palette.text_muted),
+                        );
+                    }
+                }
+            }
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -287,21 +358,38 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
             if let Some(n) = delta.filter(|_| drag.drag_stopped()) {
                 edit = Some(Edit::Shift(n));
             }
-            if ui.add_sized([42., 34.], egui::Button::new("+1f")).clicked() {
+            if ui
+                .add_sized(
+                    [42., control_h],
+                    egui::Button::new("+1f").fill(palette.card),
+                )
+                .clicked()
+            {
                 edit = Some(Edit::Shift(1));
             }
         });
         ui.horizontal(|ui| {
             if ui
-                .add_sized([width * 0.64, 32.], egui::Button::new("Duplicate here"))
+                .add_sized(
+                    [width * 0.64, control_h],
+                    egui::Button::new(
+                        egui::RichText::new("Duplicate here")
+                            .strong()
+                            .color(palette.accent),
+                    )
+                    .fill(palette.accent_soft)
+                    .corner_radius(8.),
+                )
                 .clicked()
             {
                 edit = Some(Edit::Duplicate);
             }
             if ui
                 .add_sized(
-                    [width * 0.36 - 4., 32.],
-                    egui::Button::new(egui::RichText::new("Delete").color(palette.danger)),
+                    [width * 0.36 - 4., control_h],
+                    egui::Button::new(egui::RichText::new("Delete").color(palette.danger))
+                        .fill(palette.danger_soft)
+                        .corner_radius(8.),
                 )
                 .clicked()
             {
@@ -314,9 +402,9 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     let selection = state.key_selection.as_ref().unwrap();
     let hint = if selection.times.is_empty() {
-        "Tap frame numbers to select keys"
+        "Tap a frame to select a keyframe"
     } else {
-        "Scrub to place copies at the playhead"
+        "Copies start at the playhead"
     };
     ui.label(
         egui::RichText::new(selection.message.unwrap_or(hint))

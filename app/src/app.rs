@@ -8,11 +8,16 @@ pub(crate) use library::cover;
 mod leave;
 mod output;
 mod remote;
+#[cfg(any(target_os = "android", test))]
+mod session;
+mod startup;
 use crate::state::{EditorState, InspectorTab, ProjectPage};
 use crate::{inspector, state, theme, timeline, viewport, widgets};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use exoalight_shared::project::Project;
 pub(crate) use output::element;
+#[cfg(target_os = "android")]
+pub(crate) use session::flush_on_pause;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -166,12 +171,12 @@ const LIBRARY_NAV: [(ProjectPage, &str, MobileNavIcon); 4] = [
         "Tutorials",
         MobileNavIcon::Tutorials,
     ),
+    (ProjectPage::Projects, "Projects", MobileNavIcon::Projects),
     (
         ProjectPage::Templates,
         "Templates",
         MobileNavIcon::Templates,
     ),
-    (ProjectPage::Projects, "Projects", MobileNavIcon::Projects),
 ];
 
 fn draw_desktop_navigation(
@@ -1891,26 +1896,71 @@ fn project_card(
     }
     let mut action = None;
     egui::Popup::menu(&more_response).show(|ui| {
-        if ui.button("Open in Editor").clicked() {
-            action = Some(ProjectCardAction::Open(id.clone()));
-        }
-        if ui.button("Select").clicked() {
-            action = Some(ProjectCardAction::Toggle(id.clone()));
-        }
-        if ui.button("Rename").clicked() {
-            action = Some(ProjectCardAction::Rename(id.clone()));
-        }
-        if ui.button("Duplicate").clicked() {
-            action = Some(ProjectCardAction::Duplicate(id.clone()));
-        }
-        if ui
-            .add(
-                egui::Button::new(RichText::new("Delete").color(palette.danger))
-                    .fill(palette.danger_soft),
-            )
-            .clicked()
-        {
-            action = Some(ProjectCardAction::Delete(id.clone()));
+        use widgets::Icon;
+        ui.set_min_width(178.);
+        ui.spacing_mut().item_spacing.y = 3.;
+        for (label, icon, choice) in [
+            (
+                "Open in Editor",
+                Icon::PlayOutline,
+                ProjectCardAction::Open(id.clone()),
+            ),
+            ("Select", Icon::Multi, ProjectCardAction::Toggle(id.clone())),
+            (
+                "Rename",
+                Icon::Pencil,
+                ProjectCardAction::Rename(id.clone()),
+            ),
+            (
+                "Duplicate",
+                Icon::Duplicate,
+                ProjectCardAction::Duplicate(id.clone()),
+            ),
+            (
+                "Delete",
+                Icon::Delete,
+                ProjectCardAction::Delete(id.clone()),
+            ),
+        ] {
+            let danger = matches!(choice, ProjectCardAction::Delete(_));
+            if danger {
+                ui.separator();
+            }
+            let color = if danger { palette.danger } else { palette.text };
+            let (row, hit) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.), egui::Sense::click());
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if hit.hovered() || hit.has_focus() || hit.is_pointer_button_down_on() {
+                ui.painter().rect_filled(
+                    row,
+                    8,
+                    if danger {
+                        palette.danger_soft
+                    } else {
+                        palette.upload_bg
+                    },
+                );
+            }
+            widgets::paint_icon(
+                ui.painter(),
+                icon,
+                egui::Rect::from_center_size(
+                    row.left_center() + Vec2::new(20., 0.),
+                    Vec2::splat(19.),
+                ),
+                color,
+            );
+            ui.painter().text(
+                row.left_center() + Vec2::new(40., 0.),
+                egui::Align2::LEFT_CENTER,
+                label,
+                theme::font_semibold(14.),
+                color,
+            );
+            if hit.clicked() {
+                action = Some(choice);
+                ui.close();
+            }
         }
     });
     if response.clicked() {
@@ -2157,16 +2207,24 @@ fn draw_settings_drawer(
         drawer_size,
     );
     let palette = theme::palette();
+    // A tapped Area can be raised within Foreground on the next pass.
+    // Keep the scrim and its hit target entirely outside the drawer.
+    let mut outside = content_rect;
+    if phone {
+        outside.min.x = drawer_rect.right();
+    } else {
+        outside.max.x = drawer_rect.left();
+    }
     let backdrop_response = egui::Area::new(egui::Id::unique("settings-drawer-backdrop"))
         .movable(false)
         .interactable(true)
         .sense(egui::Sense::click())
         .constrain(false)
         .order(egui::Order::Foreground)
-        .fixed_pos(content_rect.min)
-        .default_size(content_rect.size())
+        .fixed_pos(outside.min)
+        .default_size(outside.size())
         .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(content_rect.size(), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(outside.size(), egui::Sense::hover());
             ui.painter_at(rect).rect_filled(rect, 0.0, palette.scrim);
         });
     let pointer_clicked_outside = ctx.input(|input| {
@@ -2673,6 +2731,9 @@ enum ProjectCardAction {
 }
 
 pub(crate) struct MotionApp {
+    startup: Option<startup::Loading>,
+    #[cfg(any(target_os = "android", test))]
+    session: session::Session,
     preferences: Option<preferences::Settings>,
     connections: connect::Panel,
     remote: remote::Client,
@@ -2709,6 +2770,9 @@ pub(crate) struct MotionApp {
 impl Default for MotionApp {
     fn default() -> Self {
         Self {
+            startup: None,
+            #[cfg(any(target_os = "android", test))]
+            session: Default::default(),
             preferences: None,
             connections: Default::default(),
             remote: Default::default(),
@@ -2812,8 +2876,7 @@ impl MotionApp {
         self.project_name = project.title.clone();
         let mut editor = EditorState::new(project, project_path);
         editor.show_grid = !crate::mobile::stacked(ctx.content_rect().size());
-        load_image_previews(ctx, &mut editor);
-        inspector::load_fill_previews(ctx, &mut editor);
+        load_image_previews(ctx, &mut editor, self.low_quality_preview);
         self.editor = Some(editor);
         self.inspector_selection = None;
         self.page = ProjectPage::Editor;
@@ -3047,6 +3110,29 @@ impl MotionApp {
         crate::fonts::poll(ctx, state);
         let editor_width = root_ui.available_width();
         let mobile_layout = crate::mobile::stacked(ctx.content_rect().size());
+        // NativeActivity delivers the navigation button and system Back
+        // gestures through winit as BrowserBack. Only act once per press.
+        if (mobile_layout || cfg!(target_os = "android"))
+            && ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::BrowserBack,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            })
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ctx)
+        {
+            ctx.memory_mut(|m| m.stop_text_input());
+            self.exit.to_library |= crate::mobile::navigate_back(state);
+            ctx.request_repaint();
+        }
         let editor_rect = ctx.content_rect();
         let editor_widths = responsive_editor_widths(editor_width);
         let compact_layout = editor_widths.left_rail < 48.0;
@@ -3445,16 +3531,7 @@ impl MotionApp {
                         if widgets::icon_button(ui, widgets::Icon::ArrowLeft, false, "Back")
                             .clicked()
                         {
-                            if state.inspector_open {
-                                crate::mobile::back(state);
-                            } else if !state.group_path.is_empty() {
-                                let mut path = state.group_path.clone();
-                                path.pop();
-                                state.set_group_path(path);
-                                state.select_layer(None);
-                            } else {
-                                self.exit.to_library = true;
-                            }
+                            self.exit.to_library |= crate::mobile::navigate_back(state);
                         }
                         let focused = state.inspector_open;
                         let selected = state.selected_layer.is_some();
@@ -3769,6 +3846,19 @@ fn android_content(root: &mut egui::Ui) -> egui::Ui {
 impl eframe::App for MotionApp {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Let egui's topmost modal or popup consume the gesture first.
+        if self.page != ProjectPage::Editor
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ctx)
+        {
+            for event in &mut raw.events {
+                if let egui::Event::Key { key, .. } = event {
+                    if *key == egui::Key::BrowserBack {
+                        *key = egui::Key::Escape;
+                    }
+                }
+            }
+        }
         if let Ok(area) = crate::android::SAFE_AREA.lock() {
             apply_safe_area(raw, *area, ctx.zoom_factor());
         }
@@ -3778,6 +3868,12 @@ impl eframe::App for MotionApp {
         let ctx = root_ui.ctx().clone();
         #[cfg(target_os = "android")]
         let root_ui = &mut android_content(root_ui);
+        if let Some(mut startup) = self.startup.take() {
+            if !startup.advance(self, root_ui) {
+                self.startup = Some(startup);
+            }
+            return;
+        }
         let now = Instant::now();
         #[cfg(target_os = "android")]
         if let Some((kind, result)) = crate::android::poll() {
@@ -3800,6 +3896,23 @@ impl eframe::App for MotionApp {
         }
         let dt = now.duration_since(self.previous_frame).as_secs_f32();
         self.previous_frame = now;
+        #[cfg(target_os = "android")]
+        let pause = session::pending_pause();
+        let flush = self.exit.to_library || ctx.input(|i| i.viewport().close_requested());
+        #[cfg(target_os = "android")]
+        let flush = flush || pause.is_some();
+        if self.remote.saving() {
+            if let Err(error) = self.remote.finish_save(flush) {
+                if let Some(s) = &mut self.editor {
+                    s.dirty = true;
+                    s.status = Some(format!("Could not save changes. {error}"));
+                }
+                self.exit.error = Some(error);
+            }
+            if self.remote.saving() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
         if self.output.reviewing() {
             // The review covers the viewport. Don't keep rendering the editor
             // and its effects behind each decoded frame.
@@ -3836,18 +3949,22 @@ impl eframe::App for MotionApp {
         if let Some(state) = self.editor.as_mut().filter(|s| {
             self.session_sync_enabled
                 && !self.remote.conflict
+                && !self.remote.saving()
                 && s.dirty
                 && s.timeline_drag_start.is_none()
                 && !ctx.input(|i| i.pointer.any_down())
         }) {
-            match state
-                .sync_project()
-                .and_then(|()| self.remote.save(&state.project))
-            {
+            match state.sync_project().and_then(|()| {
+                if flush {
+                    self.remote.save(&state.project)
+                } else {
+                    self.remote.begin_save(&ctx, state.project.clone())
+                }
+            }) {
                 Ok(()) => {
                     state.dirty = false;
                     self.exit.error = None;
-                    state.status = Some("Synced to shared MCP session".to_owned());
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 Err(error) => {
                     state.status = Some(format!("Could not sync shared session: {error}"));
@@ -3857,6 +3974,11 @@ impl eframe::App for MotionApp {
         }
         self.poll_output(&ctx);
         self.navigate_after_save(&ctx);
+        #[cfg(target_os = "android")]
+        {
+            self.checkpoint(pause.is_some());
+            drop(pause);
+        }
         self.connections.show(
             &ctx,
             self.page != ProjectPage::Editor && !self.create_dialog,
@@ -3865,8 +3987,10 @@ impl eframe::App for MotionApp {
     }
 }
 
-pub(crate) fn load_image_previews(ctx: &egui::Context, editor: &mut EditorState) {
-    load_project_images(ctx, editor, 2048);
+fn load_image_previews(ctx: &egui::Context, editor: &mut EditorState, low_quality: bool) {
+    let limit = if low_quality { 1024 } else { 2048 };
+    load_project_images(ctx, editor, limit);
+    inspector::load_fills(ctx, editor, limit);
 }
 
 pub(crate) fn load_project_images(ctx: &egui::Context, editor: &mut EditorState, limit: u32) {
@@ -3948,7 +4072,7 @@ fn is_image(path: &std::path::Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "bmp"
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
             )
         })
 }
@@ -3959,42 +4083,7 @@ fn active_session_path() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("exoalight-active-project.json"))
 }
 
-pub(crate) fn run_native(
-    reused_port: Option<u16>,
-    owner: bool,
-    #[cfg(target_os = "android")] activity: android_activity::AndroidApp,
-) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        #[cfg(target_os = "android")]
-        android_app: Some(activity),
-        renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ExoAlight")
-            .with_app_id("ExoAlight")
-            .with_icon(widgets::launcher_icon())
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([280.0, 420.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "ExoAlight",
-        options,
-        Box::new(move |cc| {
-            theme::apply(&cc.egui_ctx);
-            let mut app = Box::<MotionApp>::default();
-            app.load_preferences();
-            app.apply_theme(&cc.egui_ctx);
-            app.remote.reused_port = reused_port;
-            let port = if owner {
-                crate::server::configured_port().ok()
-            } else {
-                reused_port
-            };
-            app.connections.start(&cc.egui_ctx, port, owner);
-            Ok(app)
-        }),
-    )
-}
+pub(crate) use startup::run as run_native;
 
 #[cfg(test)]
 mod responsive_layout_tests {
@@ -4651,7 +4740,7 @@ mod editor_checks {
                         assert!(bounds("Effects").right() <= w);
                     } else {
                         let mut right = 0.;
-                        for label in ["Home", "Tutorials", "+", "Templates", "Projects"] {
+                        for label in ["Home", "Tutorials", "+", "Projects", "Templates"] {
                             let r = labels
                                 .iter()
                                 .find(|(s, b)| *s == label && b.center().y > h - 68.)
@@ -4888,6 +4977,25 @@ mod editor_checks {
     }
 
     #[test]
+    fn transport_visits_distinct_markers_in_both_directions() {
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.markers = vec![2., 0., 1., 2.];
+        state.seek(0.);
+        for (forward, time) in [
+            (true, 1.),
+            (true, 2.),
+            (true, state.duration_sec),
+            (false, 2.),
+            (false, 1.),
+            (false, 0.),
+        ] {
+            state.jump_marker(forward);
+            assert_eq!(state.frame(state.playhead_sec), state.frame(time));
+        }
+    }
+
+    #[test]
     fn timing_timestamp_marks_displayed_frame_without_menu_or_seek() {
         for size in [
             Vec2::new(360., 716.),
@@ -5006,6 +5114,77 @@ mod editor_checks {
         assert_eq!(st.duration_sec, duration);
         st.redo();
         assert_eq!(st.duration_sec, duration + 1.);
+    }
+
+    #[test]
+    fn phone_system_back_dismisses_layer_actions_before_leaving() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(360., 716.);
+        let state = app.editor.as_mut().unwrap();
+        state.tab = InspectorTab::LayerActions;
+        state.inspector_open = true;
+        let back = |pressed| egui::Event::Key {
+            key: egui::Key::BrowserBack,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        render_size(&ctx, &mut app, size, vec![back(true), back(false)]);
+        let state = app.editor.as_ref().unwrap();
+        assert!(!state.inspector_open && state.selected_layer.is_none());
+        assert!(!app.exit.to_library);
+        render_size(&ctx, &mut app, size, vec![back(true), back(false)]);
+        assert!(app.exit.to_library);
+    }
+
+    #[test]
+    fn phone_settings_reopens_after_backdrop_taps_and_accepts_close() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = MotionApp::default();
+        let size = Vec2::new(360., 716.);
+        let render = |app: &mut MotionApp, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    draw_settings_drawer(ctx, app, false);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let outside = egui::pos2(334., 310.);
+        let close = egui::pos2(252., 38.);
+        for pos in [outside, close, outside, close] {
+            app.settings_open = true;
+            for _ in 0..3 {
+                render(&mut app, vec![]);
+            }
+            assert!(app.settings_open);
+            for pressed in [true, false] {
+                render(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert!(!app.settings_open, "missed at {pos:?}");
+            render(&mut app, vec![]);
+        }
     }
 
     #[test]

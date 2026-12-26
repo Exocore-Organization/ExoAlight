@@ -667,7 +667,11 @@ pub(crate) fn tray(ui: &mut egui::Ui, s: &mut EditorState) {
         p.text(
             r.center() + Vec2::Y * 20.,
             Align2::CENTER_CENTER,
-            if audio { "M4A · MP3" } else { "Image · MP4" },
+            if audio {
+                "M4A · MP3"
+            } else {
+                "Image · GIF · MP4"
+            },
             theme::font_regular(9.),
             palette.text_muted,
         );

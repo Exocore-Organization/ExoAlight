@@ -109,6 +109,7 @@ fn mcp_all_tools_over_http() {
         used.insert(name);
         result["structuredContent"].clone()
     };
+    assert_eq!(tool("skill_read", json!({}))["markdown"], EDITING_SKILL);
     let app = &mut crate::app::MotionApp::default();
     let ctx = eframe::egui::Context::default();
     let nav = tool(
@@ -135,6 +136,25 @@ fn mcp_all_tools_over_http() {
     let layer =
         tool("layer_add", json!({"kind":"shape","shape":"Rectangle"}))["layer"]["id"].clone();
     let parent = tool("layer_add", json!({"kind":"null"}))["layer"]["id"].clone();
+    assert_eq!(tool("layer_locate", json!({"layer_id":parent}))["index"], 0);
+    let selected = tool("layer_select", json!({"layer_ids":[layer,parent]}));
+    assert_eq!(selected["view"]["layer_ids"], json!([layer, parent]));
+    let copied = tool("layer_copy", json!({"layer_ids":[layer,parent],"frame":2}));
+    let ids = &copied["layer_ids"];
+    assert_eq!(ids.as_array().unwrap().len(), 2);
+    assert_eq!(
+        tool("layer_locate", json!({"layer_id":ids[0]}))["start_frame"],
+        2
+    );
+    tool("layer_cut", json!({"layer_ids":ids,"frame":0}));
+    assert_eq!(
+        tool(
+            "layer_trim",
+            json!({"layer_id":ids[0],"frame":10,"action":"trim_end"})
+        )["end_frame"],
+        10
+    );
+    tool("layer_delete_many", json!({"layer_ids":ids}));
     tool("layer_parent", json!({"layer_id":layer,"parent_id":parent}));
     tool("layer_parent", json!({"layer_id":layer,"parent_id":null}));
     let other = tool("layer_duplicate", json!({"layer_id":layer}))["id"].clone();
@@ -229,6 +249,11 @@ fn mcp_all_tools_over_http() {
     tool("layer_preset_apply", json!({"layer_ids":[other],"index":0}));
     tool("timeline_markers", json!({"frames":[24,0]}));
     tool("timeline_set_playhead", json!({"frame":12}));
+    assert_eq!(tool("marker_add", json!({}))["frames"], json!([0, 12, 24]));
+    assert_eq!(
+        tool("marker_remove", json!({"frame":12}))["frames"],
+        json!([0, 24])
+    );
     tool(
         "camera_settings",
         json!({"fov":52,"fog":true,"fog_settings":{"near":0,"far":900,"color":[1,2,3]}}),
@@ -341,17 +366,132 @@ fn mcp_all_tools_over_http() {
         tool("layer_get", json!({"layer_id":txt}))["custom_font"],
         "Sample"
     );
-    let job = tool("project_export", json!({"format":"zip"}));
+    let upload = tool(
+        "media_upload",
+        json!({"name":"Shot","mime":"video/mp4","bytes":media.len(),"offset":0,"data_base64":STANDARD.encode(&media[..20])}),
+    );
+    assert_eq!(upload["complete"], false);
+    let key = &upload["upload_id"];
+    assert_eq!(
+        invoke("media_layer_add", json!({"upload_id":key}))["isError"],
+        true
+    );
+    assert_eq!(
+        invoke(
+            "media_upload",
+            json!({"upload_id":key,"offset":0,"data_base64":"YWJj"})
+        )["isError"],
+        true
+    );
+    let done = tool(
+        "media_upload",
+        json!({"upload_id":key,"offset":20,"data_base64":STANDARD.encode(&media[20..])}),
+    );
+    assert_eq!(done["complete"], true);
+    let placed = tool("media_layer_add", json!({"upload_id":key,"frame":2}));
+    assert_eq!(placed["frame"], 2);
+    let audio = tool("media_import", json!({"name":"Intro","data_url":uri}));
+    tool(
+        "audio_clip_add",
+        json!({"upload_id":audio["upload_id"],"frame":0}),
+    );
+    tool(
+        "audio_track_add",
+        json!({"upload_id":audio["upload_id"],"frame":2}),
+    );
+    tool(
+        "font_upload",
+        json!({"name":"Sample","layer_id":txt,"data_url":format!("data:font/ttf;base64,{}",STANDARD.encode(font))}),
+    );
+    let review = tool("timeline_review", json!({}));
+    let audio_before = tool("editor_get", json!({}))["audio_tracks"].clone();
+    assert!(!audio_before.as_array().unwrap().is_empty());
+    let accent = tool(
+        "layer_add",
+        json!({"kind":"shape","start_frame":0,"end_frame":12}),
+    )["layer"]["id"]
+        .clone();
+    let shot = tool(
+        "scene_cut",
+        json!({"project_id":review["project_id"],"layer_ids":[accent],"start_frame":2,"end_frame":10}),
+    );
+    assert_eq!(shot["effect"]["effect_type"], "boxblur");
+    assert_eq!(shot["effect"]["enabled"], true);
+    assert_eq!(tool("editor_get", json!({}))["audio_tracks"], audio_before);
+    let inventory = tool("media_list", json!({}));
+    assert!(!inventory.to_string().contains("base64,"));
+    assert_eq!(inventory["custom_fonts"], json!(["Sample"]));
+    assert!(inventory["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["layer_id"] == placed["layer_id"] && c["start_frame"] == 2));
+    assert!(inventory["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["kind"] == "audio" && m["embedded"] == true));
+    assert_eq!(
+        invoke("media_list", json!({"project_id":"other"}))["isError"],
+        true
+    );
+    let job = tool(
+        "project_export",
+        json!({"format":"zip","project_id":inventory["project_id"]}),
+    );
     let started = std::time::Instant::now();
-    let path = loop {
+    let size = loop {
         let status = tool("export_status", json!({"id":job["id"]}));
         if status["progress"] == 100 {
-            break PathBuf::from(status["path"].as_str().unwrap());
+            assert!(status.get("path").is_none());
+            break status["bytes"].as_u64().unwrap();
         }
         assert!(started.elapsed().as_secs() < 60);
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    let zip = fs::read(&path).unwrap();
+    assert_eq!(
+        invoke("export_download", json!({"id":job["id"],"offset":size-1}))["isError"],
+        true
+    );
+    let first = tool("export_download", json!({"id":job["id"],"length":64}));
+    assert_eq!(first["released"], false);
+    assert_eq!(
+        tool("export_status", json!({"id":job["id"]}))["next_offset"],
+        64
+    );
+    // Simulate a client retrying from the beginning.
+    let mut zip = Vec::new();
+    loop {
+        let part = tool(
+            "export_download",
+            json!({"id":job["id"],"offset":zip.len(),"length":8192}),
+        );
+        zip.extend(
+            STANDARD
+                .decode(part["data_base64"].as_str().unwrap())
+                .unwrap(),
+        );
+        assert_eq!(part["next_offset"], zip.len());
+        assert_eq!(part["released"], part["eof"]);
+        if part["eof"] == true {
+            break;
+        }
+    }
+    assert_eq!(zip.len() as u64, size);
+    assert_eq!(
+        invoke("export_status", json!({"id":job["id"]}))["isError"],
+        true
+    );
+    assert_eq!(tool("media_list", json!({})), inventory);
+    assert_eq!(
+        tool("export_discard", json!({"id":job["id"]}))["discarded"],
+        false
+    );
+    assert_eq!(
+        invoke("export_download", json!({"id":job["id"]}))["isError"],
+        true
+    );
+    assert!(!projects_dir().join("Exports").exists());
     let restored = tool(
         "project_archive_import",
         json!({"data_url":format!("data:application/zip;base64,{}",STANDARD.encode(zip))}),
@@ -359,7 +499,18 @@ fn mcp_all_tools_over_http() {
     assert_ne!(restored["id"], v_before);
     let after = tool("editor_get", json!({}));
     assert_eq!(after["fonts"], json!(["Sample"]));
-    assert_eq!(after["audio_tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(after["audio_tracks"].as_array().unwrap().len(), 4);
+    let template = tool("template_list", json!({}))["templates"][0]["id"].clone();
+    let file = tool("template_download", json!({"id":template}));
+    assert_eq!(
+        STANDARD.decode(file["base64"].as_str().unwrap()).unwrap(),
+        crate::templates::MAGNETIC
+    );
+    tool("template_open", json!({"id":template}));
+    assert!(!tool("layer_list", json!({}))["layers"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let expected: BTreeSet<_> = catalog
         .as_array()
         .unwrap()
@@ -807,12 +958,720 @@ fn remote_gateway_requires_key_and_never_routes_storage() {
         .unwrap();
         String::from_utf8(stream.output).unwrap()
     };
-    let auth = "Authorization: Bearer session\r\n";
-    assert!(run("/mcp", "", false).starts_with("HTTP/1.1 401"));
-    assert!(run("/mcp", "Authorization: Bearer invalid\r\n", false).starts_with("HTTP/1.1 401"));
-    assert!(run("/mcp", &format!("{auth}{auth}"), false).starts_with("HTTP/1.1 401"));
-    assert!(run("/api/storage", auth, false).starts_with("HTTP/1.1 405"));
-    assert!(run("/api/exports/files", auth, false).starts_with("HTTP/1.1 405"));
-    assert!(run("/mcp", auth, true).is_empty());
-    assert!(run("/mcp", auth, false).contains("\"result\":{}"));
+    for path in [
+        "/mcp",
+        "/s/sess/mcp",
+        "/s/sessionx/mcp",
+        "/mcp?key=session",
+        "/s/wrong/mcp",
+    ] {
+        assert!(run(path, "", false).starts_with("HTTP/1.1 401"), "{path}");
+    }
+    for path in ["/s/session/api/storage", "/s/session/api/exports/files"] {
+        assert!(run(path, "", false).starts_with("HTTP/1.1 405"));
+    }
+    assert!(run("/s/session/mcp", "", true).is_empty());
+    assert!(run("/s/session/mcp", "", false).contains(r#""result":{}"#));
+}
+
+#[test]
+#[cfg(not(target_os = "android"))]
+fn remote_review_download_has_looping_pictures_and_audio() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::process::Command;
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return;
+    }
+    with_temporary_library(|| {
+        let call = |name: &str, args: Value| {
+            let mut reply = tunnel::remote_rpc(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
+                20444).unwrap();
+            assert_eq!(
+                reply["result"]["isError"], false,
+                "{name} {}",
+                reply["result"]["content"][0]["text"]
+            );
+            reply["result"]["structuredContent"].take()
+        };
+        call(
+            "project_create",
+            json!({"title":"Check motion","width":96,"height":96,"fps":10}),
+        );
+        let source = call(
+            "media_import",
+            json!({"name":"Source","data_url":format!("data:video/mp4;base64,{}",STANDARD.encode(include_bytes!("silent.mp4")))}),
+        );
+        let video = call(
+            "media_layer_add",
+            json!({"upload_id":source["upload_id"],"frame":0}),
+        );
+        call("audio_extract", json!({"layer_id":video["layer_id"]}));
+        call("layer_delete", json!({"layer_id":video["layer_id"]}));
+        call("project_settings", json!({"duration_frames":6}));
+        let mut bytes = Vec::new();
+        {
+            let mut encoder =
+                gif::Encoder::new(&mut bytes, 96, 96, &[255, 0, 0, 0, 255, 0]).unwrap();
+            for i in [0, 1] {
+                encoder
+                    .write_frame(&gif::Frame {
+                        width: 96,
+                        height: 96,
+                        delay: 20,
+                        buffer: std::borrow::Cow::Owned(vec![i; 96 * 96]),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let layer = call(
+            "media_layer_add",
+            json!({"name":"Loop","frame":0,"data_url":format!("data:image/gif;base64,{}",STANDARD.encode(bytes))}),
+        );
+        let trimmed = call(
+            "layer_trim",
+            json!({"action":"trim_end","layer_id":layer["layer_id"],"frame":8}),
+        );
+        assert_eq!(trimmed["end_frame"], 8);
+        let job = call("project_export", json!({"format":"mp4","width":64}));
+        let start = std::time::Instant::now();
+        while call("export_status", json!({"id":job["id"]}))["progress"] != 100 {
+            assert!(start.elapsed().as_secs() < 45);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut offset = json!(0);
+        loop {
+            let part = call(
+                "export_download",
+                json!({"id":job["id"],"offset":offset,"length":1024}),
+            );
+            file.write_all(
+                &STANDARD
+                    .decode(part["data_base64"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            if part["eof"] == true {
+                break;
+            }
+            offset = part["next_offset"].clone();
+        }
+        call("export_discard", json!({"id":job["id"]}));
+        assert!(!projects_dir().join("Exports").exists());
+        // Decode every frame and require the audio stream as a second output.
+        let decoded = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(file.path())
+            .args([
+                "-map",
+                "0:v:0",
+                "-vf",
+                "scale=1:1",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+                "-map",
+                "0:a:0",
+                "-f",
+                "null",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            decoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
+        assert_eq!(decoded.stdout.len(), 8 * 3);
+        for (i, color) in decoded.stdout.chunks_exact(3).enumerate() {
+            assert!(color[i / 2 % 2] > 200, "frame {i} {color:?}");
+        }
+    });
+}
+
+#[test]
+fn remote_project_trash_restore_and_guarded_permanent_delete() {
+    with_temporary_library(|| {
+        let remote = |name: &str, args: Value| {
+            tunnel::remote_rpc(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
+                20343,
+            ).unwrap()
+        };
+        call_tool(
+            "layer_add",
+            &json!({"kind":"text","text":"Keep until confirmed"}),
+        )
+        .unwrap();
+        let id = active_project().unwrap().id;
+        let purge = json!({"action":"delete_permanently","ids":[id],"confirm_id":id});
+        assert!(call_tool("project_manage", &purge).is_err());
+        let trash = json!({"action":"trash","ids":[id]});
+        let moved = remote("project_manage", trash.clone());
+        assert_eq!(moved["result"]["structuredContent"]["trash"][0]["id"], id);
+        assert_eq!(
+            remote("project_list", json!({}))["result"]["structuredContent"]["trash"][0]["id"],
+            id
+        );
+        assert!(remote("project_manage", purge.clone())
+            .get("error")
+            .is_some());
+        let restore = json!({"action":"restore","ids":[id]});
+        let restored = remote("project_manage", restore.clone());
+        assert_eq!(
+            restored["result"]["structuredContent"]["projects"][0]["id"],
+            id
+        );
+        assert_eq!(remote("project_manage", trash)["result"]["isError"], false);
+        fs::write(tunnel::permanent_permission(), []).unwrap();
+        for wrong in [
+            json!({"action":"delete_permanently","ids":[id]}),
+            json!({"action":"delete_permanently","ids":[id],"confirm_id":"wrong"}),
+            json!({"action":"delete_permanently","ids":[id,"other"],"confirm_id":id}),
+            json!({"action":"delete_permanently","ids":["../bad"],"confirm_id":"../bad"}),
+        ] {
+            assert_eq!(remote("project_manage", wrong)["result"]["isError"], true);
+            assert!(library::trash_path(&id).unwrap().is_file());
+        }
+        let removed = remote("project_manage", purge);
+        assert_eq!(removed["result"]["structuredContent"]["trash"], json!([]));
+        assert!(!library::trash_path(&id).unwrap().exists());
+        assert_eq!(remote("project_manage", restore)["result"]["isError"], true);
+    });
+}
+
+#[test]
+fn editing_skills_discoverable_from_local_and_private_mcp() {
+    let resources = post(
+        "/mcp",
+        json!({"jsonrpc":"2.0","id":1,"method":"resources/list"}),
+    );
+    for (index, route, text) in [
+        (1, "/mcp/skills/", EDITING_SKILL),
+        (2, "/mcp/skills/gallery", GALLERY_SKILL),
+        (3, "/mcp/skills/cuts", CUTS_SKILL),
+        (4, "/mcp/skills/media", MEDIA_SKILL),
+    ] {
+        let uri = &resources["result"]["resources"][index]["uri"];
+        assert_eq!(uri, &format!("http://localhost:20444{route}"));
+        let read = post(
+            "/mcp",
+            json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":uri}}),
+        );
+        assert_eq!(read["result"]["contents"][0]["text"], text);
+        assert!(request("GET", route, "", "").ends_with(text));
+        for (key, status) in [("session", "200 OK"), ("wrong", "401 Unauthorized")] {
+            let raw =
+                format!("GET /s/{key}{route} HTTP/1.1\r\nHost: test.trycloudflare.com\r\n\r\n");
+            let mut stream = Connection {
+                input: Cursor::new(raw.into_bytes()),
+                output: vec![],
+            };
+            serve_request(
+                &mut stream,
+                20444,
+                Some(("session", &AtomicBool::new(false))),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+            let body = String::from_utf8(stream.output).unwrap();
+            assert!(body.starts_with(&format!("HTTP/1.1 {status}")));
+            assert_eq!(body.ends_with(text), key == "session");
+        }
+    }
+}
+
+#[test]
+fn gallery_skill_builds_editable_layers_and_renders_visible_effect() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let call = |params: Value| {
+            let reply = tunnel::remote_rpc(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}),
+                20444,
+            )
+            .unwrap();
+            assert_eq!(
+                reply["result"]["isError"], false,
+                "{params} {}",
+                reply["result"]["content"][0]["text"]
+            );
+            reply["result"].clone()
+        };
+        let guide = call(json!({"name":"skill_read","arguments":{"topic":"gallery"}}));
+        let mut ids = BTreeMap::<String, String>::new();
+        let mut frames = Vec::new();
+        for line in guide["structuredContent"]["markdown"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with('{'))
+        {
+            let mut input = line.to_owned();
+            for (name, id) in &ids {
+                input = input.replace(&format!("${name}"), id);
+            }
+            let params: Value = serde_json::from_str(&input).unwrap();
+            let result = call(params.clone());
+            let value = &result["structuredContent"];
+            match params["name"].as_str().unwrap() {
+                "project_create" => {
+                    ids.insert("PROJECT".into(), value["id"].as_str().unwrap().into());
+                }
+                "layer_add" => {
+                    let layer = &value["layer"];
+                    assert!(matches!(layer["kind"].as_str(), Some("shape" | "text")));
+                    ids.insert(
+                        layer["name"].as_str().unwrap().into(),
+                        layer["id"].as_str().unwrap().into(),
+                    );
+                }
+                "layer_list" => {
+                    let rows = value["layers"].as_array().unwrap();
+                    assert_eq!(rows.iter().filter(|r| r["kind"] == "text").count(), 2);
+                    assert!(rows
+                        .iter()
+                        .any(|r| r["children"].as_array().is_some_and(|c| c.len() == 6)));
+                }
+                "layer_get" => assert_eq!(value["effects"].as_array().unwrap().len(), 1),
+                "project_preview" => {
+                    let bytes = STANDARD
+                        .decode(result["content"][1]["data"].as_str().unwrap())
+                        .unwrap();
+                    let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                    assert_eq!(image.dimensions(), (640, 640));
+                    if let Some(dir) = std::env::var_os("EXOALIGHT_GALLERY_REVIEW") {
+                        let file = PathBuf::from(dir).join(format!("gallery-{}.png", frames.len()));
+                        fs::write(file, bytes).unwrap();
+                    }
+                    frames.push(image);
+                }
+                _ => (),
+            }
+        }
+        let project = active_project().unwrap();
+        let zip = crate::archive::zip(&project).unwrap();
+        let restored = crate::archive::read(&zip).unwrap();
+        assert_eq!(restored.metadata[LAYERS_KEY], project.metadata[LAYERS_KEY]);
+        if let Some(dir) = std::env::var_os("EXOALIGHT_GALLERY_REVIEW") {
+            let dir = PathBuf::from(dir);
+            fs::write(dir.join("Last-Light.zip"), zip).unwrap();
+            crate::export::native::write_frames(
+                restored,
+                crate::export::Format::Mp4,
+                &dir.join("Last-Light.mp4"),
+                |_| Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(frames.len(), 4);
+        assert!(frames[0] != frames[1], "Blur must affect pixels at frame 6");
+        assert!(frames[1] != frames[2], "Sun and title should animate");
+        assert!(
+            frames[2] == frames[3],
+            "Last frame should hold the finished design"
+        );
+    });
+}
+
+#[test]
+fn preview_flags_image_only_designs_and_keeps_intentional_assets() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([25, 70, 133, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let asset = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(bytes.into_inner())
+        );
+        let preview = || call_tool("project_preview", &json!({"max_size":64})).unwrap();
+        assert!(preview().get("editing_hint").is_none());
+        call_tool("image_add", &json!({"name":"Painting","data_url":asset})).unwrap();
+        assert!(preview()["editing_hint"].is_string());
+        call_tool("layer_add", &json!({"kind":"text","text":"Exhibition"})).unwrap();
+        assert!(preview().get("editing_hint").is_none());
+        assert_eq!(
+            call_tool("layer_list", &json!({})).unwrap()["layers"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    });
+}
+
+#[test]
+fn remote_zip_includes_user_imports_made_before_connection() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let mut state = workspace::editor(active_project().unwrap()).unwrap();
+        let mut image = Cursor::new(Vec::new());
+        image::RgbaImage::new(32, 24)
+            .write_to(&mut image, image::ImageFormat::Png)
+            .unwrap();
+        let image = image.into_inner();
+        let ctx = eframe::egui::Context::default();
+        let layer = crate::media::Asset::read("Photo", image.clone())
+            .unwrap()
+            .insert(&ctx, &mut state)
+            .unwrap();
+        let video = include_bytes!("silent.mp4");
+        crate::media::Asset::read("Take", video.to_vec())
+            .unwrap()
+            .insert(&ctx, &mut state)
+            .unwrap();
+        workspace::save(state).unwrap();
+
+        let call = |name: &str, args: Value| {
+            let mut reply = tunnel::remote_rpc(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
+                20444).unwrap();
+            assert_eq!(
+                reply["result"]["isError"], false,
+                "{name} {}",
+                reply["result"]["content"][0]["text"]
+            );
+            reply["result"]["structuredContent"].take()
+        };
+        let info = call("media_list", json!({}));
+        assert!(info["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["layer_id"] == layer));
+        assert_eq!(info["assets"].as_array().unwrap().len(), 2);
+        assert!(!info.to_string().contains("data:"));
+        let request = json!({"format":"zip","project_id":info["project_id"]});
+        for cancel in [true, false] {
+            let job = call("project_export", request.clone());
+            let key = json!({"id":job["id"]});
+            let started = std::time::Instant::now();
+            while call("export_status", key.clone())["progress"] != 100 {
+                assert!(started.elapsed().as_secs() < 15);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if cancel {
+                call("export_download", json!({"id":job["id"],"length":20}));
+                assert_eq!(call("export_discard", key.clone())["discarded"], true);
+            } else {
+                let part = call("export_download", key.clone());
+                assert_eq!(part["released"], true);
+                let zip = STANDARD
+                    .decode(part["data_base64"].as_str().unwrap())
+                    .unwrap();
+                let copy = crate::archive::read(&zip).unwrap();
+                assert_eq!(copy.media, active_project().unwrap().media);
+                let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+                assert!(archive.by_name("project.xml").is_ok());
+                for (prefix, original) in
+                    [("images/", image.as_slice()), ("videos/", video.as_slice())]
+                {
+                    let name = archive
+                        .file_names()
+                        .find(|n| n.starts_with(prefix))
+                        .unwrap()
+                        .to_owned();
+                    let mut bytes = Vec::new();
+                    archive
+                        .by_name(&name)
+                        .unwrap()
+                        .read_to_end(&mut bytes)
+                        .unwrap();
+                    assert_eq!(bytes, original);
+                }
+            }
+            assert!(call_tool("export_status", &key).is_err());
+            assert!(!projects_dir().join("Exports").exists());
+        }
+    });
+}
+
+#[test]
+fn remote_cut_skill_renders_native_fx_and_adjacent_shots() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let mut ids = BTreeMap::<String, String>::new();
+        let mut reviewed = Vec::new();
+        let mut original = None;
+        for line in CUTS_SKILL.lines().filter(|l| l.starts_with('{')) {
+            let mut text = line.to_owned();
+            for (key, id) in &ids {
+                text = text.replace(&format!("${key}"), id);
+            }
+            let params: Value = serde_json::from_str(&text).unwrap();
+            let response = tunnel::remote_rpc(
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}),
+                20444,
+            )
+            .unwrap();
+            let result = &response["result"];
+            assert_eq!(
+                result["isError"], false,
+                "{line} {}",
+                result["content"][0]["text"]
+            );
+            let v = &result["structuredContent"];
+            match params["name"].as_str().unwrap() {
+                "project_create" => {
+                    ids.insert("PROJECT".into(), v["id"].as_str().unwrap().into());
+                }
+                "layer_add" => {
+                    ids.insert(
+                        v["layer"]["name"].as_str().unwrap().into(),
+                        v["layer"]["id"].as_str().unwrap().into(),
+                    );
+                }
+                "scene_cut" => assert_eq!(v["effect"]["enabled"], true),
+                "timeline_review" => {
+                    assert_eq!(v["supported_effects"], 3);
+                    assert_eq!(v["markers"], json!([0, 30, 60]));
+                    assert_eq!(v["start_frames"], json!([0, 30, 60]));
+                    assert_eq!(v["hints"], json!([]));
+                    let p = active_project().unwrap();
+                    let rows = &p.metadata[LAYERS_KEY];
+                    assert_eq!(rows[0]["name"], "LAST");
+                    assert_eq!(rows[1]["name"], "02 Pulse");
+                    assert_eq!(rows[1]["children"].as_array().unwrap().len(), 2);
+                    assert_eq!(rows[2]["name"], "FIRST");
+                    let zip = crate::archive::zip(&p).unwrap();
+                    let reopened = crate::archive::read(&zip).unwrap();
+                    assert_eq!(reopened.metadata[LAYERS_KEY], p.metadata[LAYERS_KEY]);
+                    if let Some(dir) = env::var_os("EXOALIGHT_CUT_REVIEW") {
+                        let dir = PathBuf::from(dir);
+                        fs::write(dir.join("Signal.zip"), zip).unwrap();
+                        crate::export::native::write_frames(
+                            reopened,
+                            crate::export::Format::Mp4,
+                            &dir.join("Signal.mp4"),
+                            |_| Ok(()),
+                        )
+                        .unwrap();
+                    }
+                    original = Some(p);
+                }
+                "project_preview" => {
+                    let f = v["frame"].as_u64().unwrap();
+                    reviewed.push(f);
+                    let n = v["effect_check"]["changed_pixels"].as_u64();
+                    if matches!(f, 0 | 59 | 60) {
+                        assert!(n.unwrap() > 0, "{v}");
+                    }
+                    if f == 29 {
+                        assert_eq!(n, Some(0));
+                    }
+                    let png = STANDARD
+                        .decode(result["content"][1]["data"].as_str().unwrap())
+                        .unwrap();
+                    if let Some(dir) = env::var_os("EXOALIGHT_CUT_REVIEW") {
+                        fs::write(PathBuf::from(dir).join(format!("shot-{f}.png")), png).unwrap();
+                        eprintln!("Frame {f} effect delta {n:?}");
+                    }
+                }
+                _ => (),
+            }
+        }
+        assert_eq!(reviewed, [0, 29, 30, 59, 60, 89]);
+        let original = original.unwrap();
+        assert_eq!(active_project().unwrap(), original);
+        let invalid = json!({"project_id":ids["PROJECT"],"layer_ids":[ids["FIRST"]],"start_frame":3,"end_frame":26});
+        assert!(call_tool("scene_cut", &invalid)
+            .unwrap_err()
+            .contains("Existing boxblur"));
+        assert_eq!(active_project().unwrap(), original);
+        assert!(call_tool(
+            "scene_cut",
+            &json!({"project_id":"other","layer_ids":[ids["LAST"]],"start_frame":60,"end_frame":80})
+        )
+        .is_err());
+        assert!(call_tool(
+            "layer_add",
+            &json!({"kind":"text","start_frame":5,"end_frame":5})
+        )
+        .is_err());
+        assert_eq!(active_project().unwrap(), original);
+    });
+}
+
+#[test]
+fn timeline_review_flags_flat_stacks_and_respects_clean_cuts() {
+    with_temporary_library(|| {
+        let call = |name: &str, args: Value| call_tool(name, &args).unwrap();
+        let p = call(
+            "project_create",
+            json!({"title":"Intervals","fps":30,"width":320,"height":320}),
+        );
+        call("project_settings", json!({"duration_frames":90}));
+        let a = call("layer_add", json!({"kind":"text","text":"A"}))["layer"]["id"].clone();
+        let b = call("layer_add", json!({"kind":"text","text":"B"}))["layer"]["id"].clone();
+        let editor = call("editor_get", json!({}));
+        assert_eq!(
+            editor["editing_review"]["hints"].as_array().unwrap().len(),
+            2
+        );
+        let clean = call(
+            "scene_cut",
+            json!({"project_id":p["id"],"layer_ids":[a],"transition":"clean","start_frame":0,"end_frame":30}),
+        );
+        assert!(clean["group_id"].is_null() && clean["effect"].is_null());
+        call(
+            "scene_cut",
+            json!({"project_id":p["id"],"layer_ids":[b],"start_frame":40,"end_frame":90,"marker":true}),
+        );
+        let review = call("timeline_review", json!({}));
+        assert_eq!(review["uncovered_ranges"], json!([[30, 40]]));
+        assert_eq!(review["supported_effects"], 1);
+        assert_eq!(review["markers"], json!([40]));
+        assert_eq!(review["hints"].as_array().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn remote_media_receipts_reopen_and_separate_original_sound() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let call = |name: &str, args: Value| {
+            let reply=tunnel::remote_rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),20444).unwrap();
+            let r = &reply["result"];
+            assert_eq!(r["isError"], false, "{name} {}", r["content"][0]["text"]);
+            r["structuredContent"].clone()
+        };
+        assert_eq!(
+            call("skill_read", json!({"topic":"media"}))["markdown"],
+            MEDIA_SKILL
+        );
+        let p = call(
+            "project_create",
+            json!({"title":"Sound check","width":320,"height":180,"fps":30}),
+        );
+        let root = projects_dir().join("Media");
+        let mp4 = env::var_os("EXOALIGHT_TEST_MP4")
+            .map(|p| fs::read(p).unwrap())
+            .unwrap_or_else(|| include_bytes!("silent.mp4").to_vec());
+        let mut response = Value::Null;
+        for block in mp4.chunks(transfer::CHUNK.min(mp4.len() / 2)) {
+            let mut a = if response.is_null() {
+                json!({"name":"Reference","mime":"video/mp4","bytes":mp4.len(),"offset":0})
+            } else {
+                json!({"upload_id":response["upload_id"],"offset":response["next_offset"]})
+            };
+            a["data_base64"] = json!(STANDARD.encode(block));
+            response = call("media_upload", a);
+            if response["complete"] != true {
+                assert!(!root.exists());
+            }
+        }
+        assert_eq!(response["has_audio"], true);
+        assert_eq!(response["inserted"], false);
+        assert_eq!(
+            fs::read(root.join(response["asset_id"].as_str().unwrap())).unwrap(),
+            mp4
+        );
+        // Reuse only the permanent ID, with no dependence on an upload session.
+        let placed = call(
+            "audio_track_add",
+            json!({"project_id":p["id"],"name":"Sound only","asset_id":response["asset_id"],"frame":3}),
+        );
+        assert_eq!(placed["frame"], 3);
+        assert_eq!(placed["mime"], "audio/mp4");
+        let sound = fs::read(root.join(placed["asset_id"].as_str().unwrap())).unwrap();
+        assert_eq!(sound, crate::audio::soundtrack(&mp4).unwrap());
+        let saved = load_project(&project_file_path(p["id"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(saved.tracks.len(), 1);
+        assert_eq!(saved.media.len(), 1);
+        assert_eq!(crate::audio::bytes(&saved.media[0].uri).unwrap(), sound);
+        let audio = call(
+            "media_import",
+            json!({"name":"Direct M4A","data_url":format!("data:audio/mp4;base64,{}",STANDARD.encode(&sound))}),
+        );
+        assert_eq!(audio["asset_id"], placed["asset_id"]);
+        let v = call(
+            "media_layer_add",
+            json!({"upload_id":response["upload_id"],"frame":8}),
+        );
+        let a = call(
+            "audio_extract",
+            json!({"project_id":p["id"],"layer_id":v["layer_id"]}),
+        );
+        assert_eq!(a["asset_id"], placed["asset_id"]);
+        assert_eq!(a["frame"], 8);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        let inv = call("media_list", json!({}));
+        assert!(inv["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["has_audio"] == true));
+        assert!(inv["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["layer_id"] == v["layer_id"] && c["muted"] == true));
+        assert!(call_tool("media_layer_add", &json!({"asset_id":"../settings.json"})).is_err());
+        assert!(call_tool(
+            "media_import",
+            &json!({"name":"bad","data_url":"data:audio/mpeg;base64,YWJj"})
+        )
+        .is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    });
+}
+
+#[test]
+fn media_receipts_distinguish_video_only_and_reject_invalid_data() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    with_temporary_library(|| {
+        let call = |name: &str, a: Value| call_tool(name, &a).unwrap();
+        call(
+            "project_create",
+            json!({"title":"Check sources","width":320,"height":180,"fps":30}),
+        );
+        let mut video = include_bytes!("silent.mp4").to_vec();
+        let pos = video.windows(4).position(|x| x == b"soun").unwrap();
+        video[pos..pos + 4].copy_from_slice(b"meta");
+        let v = call(
+            "media_import",
+            json!({"name":"Video only","data_url":format!("data:video/mp4;base64,{}",STANDARD.encode(video))}),
+        );
+        assert_eq!(v["has_audio"], false);
+        let before = active_project().unwrap();
+        assert!(
+            call_tool("audio_clip_add", &json!({"upload_id":v["upload_id"]}))
+                .unwrap_err()
+                .contains("No audio stream")
+        );
+        assert_eq!(active_project().unwrap(), before);
+        let mut b = Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut b, image::ImageFormat::Png)
+            .unwrap();
+        let uri = format!("data:image/png;base64,{}", STANDARD.encode(b.get_ref()));
+        let pic = call("media_import", json!({"name":"../unsafe","data_url":uri}));
+        assert_eq!(
+            &fs::read(
+                projects_dir()
+                    .join("Media")
+                    .join(pic["asset_id"].as_str().unwrap())
+            )
+            .unwrap(),
+            b.get_ref()
+        );
+        assert_eq!(
+            call("image_add", json!({"name":"Direct","data_url":uri}))["asset_id"],
+            pic["asset_id"]
+        );
+        assert_eq!(
+            call(
+                "media_layer_add",
+                json!({"asset_id":pic["asset_id"],"frame":0})
+            )["asset_id"],
+            pic["asset_id"]
+        );
+    });
 }

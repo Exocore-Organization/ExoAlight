@@ -21,10 +21,10 @@ final class ExportFiles {
     private static final int PICK = 4851;
     private static final int ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION |
                                       Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-    private final Activity app;
+    private final Context app;
     private final AtomicReference<CountDownLatch> choosing = new AtomicReference<>();
 
-    ExportFiles(Activity app) { this.app = app; }
+    ExportFiles(Context app) { this.app = app; }
 
     void cancel() {
         CountDownLatch latch = choosing.getAndSet(null);
@@ -59,9 +59,11 @@ final class ExportFiles {
     private Uri directory() throws Exception {
         Uri tree = permission();
         if (tree == null) {
+            if (!(app instanceof Activity)) throw new IOException("Choose DCIM in the editor before saving from MCP");
+            Activity editor = (Activity) app;
             CountDownLatch latch = new CountDownLatch(1);
             if (!choosing.compareAndSet(null, latch)) throw new IOException("Finish the folder request first");
-            app.runOnUiThread(() -> {
+            editor.runOnUiThread(() -> {
                 if (choosing.get() != latch) return;
                 Toast.makeText(app, "Choose DCIM or DCIM/ExoAlight, then Use this folder", Toast.LENGTH_LONG).show();
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -69,7 +71,7 @@ final class ExportFiles {
                         "com.android.externalstorage.documents", "primary:DCIM"));
                 pick.addFlags(ACCESS | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION |
                               Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-                try { app.startActivityForResult(pick, PICK); }
+                try { editor.startActivityForResult(pick, PICK); }
                 catch (RuntimeException e) { cancel(); }
             });
             try { latch.await(3, TimeUnit.MINUTES); }

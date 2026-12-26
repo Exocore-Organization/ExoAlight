@@ -218,7 +218,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                         InspectorTab::Drawing => drawing(ui, state),
                         InspectorTab::Transform => transform(ui, state),
                     }
-                    ui.add_space(18.0);
+                    if !mobile || state.tab != InspectorTab::Transform {
+                        ui.add_space(18.0);
+                    }
                 });
         });
     if sheet {
@@ -1604,12 +1606,12 @@ fn ensure_pattern_previews(ctx: &egui::Context, state: &mut EditorState) {
         let Some(image) = builtin_pattern_image(key.trim_start_matches("builtin:")) else {
             continue;
         };
-        let preview = image_to_texture(ctx, key.to_owned(), image);
+        let preview = image_to_texture(ctx, key.to_owned(), image, 2048);
         state.image_previews.insert(key.to_owned(), preview);
     }
 }
 
-pub(crate) fn load_fill_previews(ctx: &egui::Context, state: &mut EditorState) {
+pub(crate) fn load_fills(ctx: &egui::Context, state: &mut EditorState, limit: u32) {
     ensure_pattern_previews(ctx, state);
     let mut layers = Vec::new();
     crate::state::collect_layers(&state.layers, &mut layers);
@@ -1634,7 +1636,7 @@ pub(crate) fn load_fill_previews(ctx: &egui::Context, state: &mut EditorState) {
         match decode_fill_source(&source) {
             Ok(image) => {
                 let key = fill_preview_key(&layer_id);
-                let preview = image_to_texture(ctx, key.clone(), image);
+                let preview = image_to_texture(ctx, key.clone(), image, limit);
                 state.image_previews.insert(key, preview);
             }
             Err(error) => {
@@ -1670,11 +1672,16 @@ fn image_to_texture(
     ctx: &egui::Context,
     name: String,
     image: DynamicImage,
+    limit: u32,
 ) -> (egui::TextureHandle, [u32; 2]) {
     let dimensions = [image.width(), image.height()];
-    let rgba = image.to_rgba8();
+    let rgba = if dimensions[0].max(dimensions[1]) > limit {
+        image.thumbnail(limit, limit).into_rgba8()
+    } else {
+        image.into_rgba8()
+    };
     let color_image = egui::ColorImage::from_rgba_unmultiplied(
-        [dimensions[0] as usize, dimensions[1] as usize],
+        [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
     );
     (
@@ -1834,7 +1841,7 @@ fn apply_fill_media_bytes(
         base64::engine::general_purpose::STANDARD.encode(bytes)
     );
     state.record_history();
-    let texture = image_to_texture(ctx, format!("fill-media:{layer_id}"), image);
+    let texture = image_to_texture(ctx, format!("fill-media:{layer_id}"), image, 2048);
     if let Some(layer) = state.selected_mut() {
         layer.fill_mode = FillMode::Media;
         layer.fill_media_name = Some(name.clone());
@@ -4759,11 +4766,90 @@ fn camera(ui: &mut egui::Ui, state: &mut EditorState) {
     }
 }
 
+fn empty_effects(ui: &mut egui::Ui, state: &mut EditorState) {
+    let p = theme::palette();
+    let mut search = None;
+    ui.spacing_mut().item_spacing = Vec2::splat(6.);
+    ui.horizontal_top(|ui| {
+        let (back, _) = ui.allocate_exact_size(Vec2::splat(38.), Sense::hover());
+        ui.painter().rect_filled(back, 10., p.effect_surface);
+        if effect_rail_button(ui, back, Icon::ArrowLeft, "Back to Layer Actions").clicked() {
+            state.tab = InspectorTab::LayerActions;
+        }
+        let w = ui.available_width();
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            egui::Frame::new()
+                .fill(p.effect_surface)
+                .corner_radius(12.)
+                .inner_margin(10.)
+                .show(ui, |ui| {
+                    ui.set_width((w - 20.).max(1.));
+                    ui.horizontal(|ui| {
+                        let (icon, _) = ui.allocate_exact_size(Vec2::splat(30.), Sense::hover());
+                        ui.painter()
+                            .circle_filled(icon.center(), 15., p.accent_soft);
+                        widgets::paint_icon(ui.painter(), Icon::Effects, icon.shrink(6.), p.accent);
+                        ui.label(
+                            egui::RichText::new("No effects yet")
+                                .size(14.)
+                                .strong()
+                                .color(p.text),
+                        );
+                    });
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 39.],
+                            egui::Button::new(
+                                egui::RichText::new("+  Add Effect").strong().color(p.ink),
+                            )
+                            .fill(p.mint)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(8.),
+                        )
+                        .clicked()
+                    {
+                        search = Some("");
+                    }
+                });
+            ui.horizontal(|ui| {
+                let width = ((w - 12.) / 3.).max(1.);
+                for term in ["Blur", "Glow", "Color"] {
+                    let button =
+                        egui::Button::new(egui::RichText::new(term).size(12.).color(p.text))
+                            .fill(p.effect_surface)
+                            .stroke(Stroke::new(1., p.effect_border))
+                            .corner_radius(16.);
+                    if ui.add_sized([width, 32.], button).clicked() {
+                        search = Some(term);
+                    }
+                }
+            });
+        });
+    });
+    if let Some(term) = search {
+        open_effect_browser(state, term);
+    }
+}
+
+fn open_effect_browser(state: &mut EditorState, search: &str) {
+    state.effect_detail = None;
+    state.effect_guide = false;
+    state.effect_favorites_only = false;
+    state.effect_search = search.into();
+    state.effect_browser_category = None;
+    state.tab = InspectorTab::Browser;
+}
+
 fn effects(ui: &mut egui::Ui, state: &mut EditorState) {
     let Some(index) = selected_index(state) else {
         ui.label("Select a layer to edit its effects.");
         return;
     };
+    if state.active_layers()[index].effects.is_empty() {
+        empty_effects(ui, state);
+        return;
+    }
     let before = state.edit_snapshot(ui);
     let palette = theme::palette();
     let start = state.active_layers()[index].start_sec;
@@ -4818,27 +4904,6 @@ fn effects(ui: &mut egui::Ui, state: &mut EditorState) {
                 .fill(palette.effect_panel)
                 .inner_margin(0.0)
                 .show(main, |main| {
-                    if state.active_layers()[index].effects.is_empty() {
-                        egui::Frame::new()
-                            .fill(palette.effect_surface)
-                            .stroke(Stroke::new(1.0, palette.effect_border))
-                            .corner_radius(8.0)
-                            .inner_margin(12.0)
-                            .show(main, |empty| {
-                                empty.label(
-                                    egui::RichText::new("No effects yet")
-                                        .color(palette.effect_text_muted),
-                                );
-                                empty.label(
-                                    egui::RichText::new(
-                                        "Add an effect to start shaping this layer.",
-                                    )
-                                    .size(10.5)
-                                    .color(palette.effect_text_muted),
-                                );
-                            });
-                    }
-
                     let effect_count = state.active_layers_mut()[index].effects.len();
                     for effect_index in 0..effect_count {
                         let key = &state.active_layers()[index].effects[effect_index].effect_type;
@@ -5057,12 +5122,7 @@ fn effects(ui: &mut egui::Ui, state: &mut EditorState) {
         state.tab = InspectorTab::LayerActions;
     }
     if open_browser {
-        state.effect_detail = None;
-        state.effect_guide = false;
-        state.effect_favorites_only = false;
-        state.effect_search.clear();
-        state.effect_browser_category = None;
-        state.tab = InspectorTab::Browser;
+        open_effect_browser(state, "");
     }
 }
 
@@ -5798,7 +5858,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
         .any(|frame| frame.channel == channel && (frame.time_sec - playhead_sec).abs() < 0.5 / fps);
     let mobile = crate::mobile::stacked(ui.ctx().content_rect().size());
     let height = if mobile {
-        (ui.clip_rect().height() - 43.).clamp(156., 268.)
+        (ui.clip_rect().bottom() - ui.cursor().top()).clamp(156., 280.)
     } else {
         270.
     };
@@ -5806,7 +5866,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     let density = (width / 228.0).clamp(0.65, 1.0);
     let left_width = 40.0 * density;
     let right_width = 44.0 * density;
-    let gap = 8.0 * density;
+    let gap = if mobile { 5.0 } else { 8.0 } * density;
     let main_width = (width - left_width - right_width - gap * 2.0).max(1.0);
     let left_height = if mobile {
         height.min(240.)
@@ -5874,8 +5934,9 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                         .fill(theme::palette().card)
                         .stroke(Stroke::new(1.0, theme::palette().border))
                         .corner_radius(10.0)
-                        .inner_margin(10.0)
+                        .inner_margin(if mobile { 6.0 } else { 10.0 })
                         .show(main, |main| {
+                            main.spacing_mut().item_spacing.y = 0.;
                             if layer.kind == LayerKind::Text {
                                 changed |= main.text_edit_singleline(&mut layer.text).changed();
                             }
@@ -5930,14 +5991,14 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                             },
                                         );
                                     });
-                                    main.add_space(10.0);
+                                    main.add_space(if mobile { 4. } else { 10. });
                                     let reserved_height = if layer.kind == LayerKind::Text {
                                         36.0
                                     } else {
                                         0.0
                                     };
                                     let pad_height = if mobile {
-                                        (height - 84.).clamp(68., 180.)
+                                        (main.available_height() - 1.).clamp(52., 222.)
                                     } else {
                                         (main.available_height() - reserved_height)
                                             .clamp(160.0, 180.0)
@@ -5954,7 +6015,8 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                         Stroke::new(1.0, theme::palette().border),
                                         egui::StrokeKind::Inside,
                                     );
-                                    let drag_id = main.make_persistent_id("transform-touchpad");
+                                    let drag_id =
+                                        main.make_persistent_id(("transform-touchpad", &layer.id));
                                     let response =
                                         main.interact(pad, drag_id, Sense::click_and_drag());
                                     if response.drag_started() {
@@ -5967,22 +6029,34 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                             });
                                         }
                                     }
-                                    if response.dragged() {
+                                    if response.dragged() || response.drag_stopped() {
                                         if let Some(pointer) = response.interact_pointer_pos() {
                                             if let Some((origin, position)) =
                                                 main.ctx().data(|data| {
                                                     data.get_temp::<(Pos2, [f32; 2])>(drag_id)
                                                 })
                                             {
-                                                layer.position = [
-                                                    (position[0]
-                                                        + (pointer.x - origin.x) / pad.width())
-                                                    .clamp(0.0, 1.0),
-                                                    (position[1]
-                                                        + (pointer.y - origin.y) / pad.height())
-                                                    .clamp(0.0, 1.0),
+                                                // Match the displayed composition on both
+                                                // axes and keep small gestures precise.
+                                                let scale = if mobile {
+                                                    main.data(|d| {
+                                                        d.get_temp::<Vec2>(egui::Id::unique(
+                                                            "transform-stage-size",
+                                                        ))
+                                                    })
+                                                    .unwrap_or(pad.size())
+                                                    .max(Vec2::splat(1.))
+                                                        / 0.75
+                                                } else {
+                                                    pad.size()
+                                                };
+                                                let delta = (pointer - origin) / scale;
+                                                let next = [
+                                                    (position[0] + delta.x).clamp(-1., 2.),
+                                                    (position[1] + delta.y).clamp(-1., 2.),
                                                 ];
-                                                changed = true;
+                                                changed |= layer.position != next;
+                                                layer.position = next;
                                             }
                                         }
                                     }

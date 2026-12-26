@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 enum Prompt {
     Trash(Vec<String>),
+    Permanent(String),
     Rename(String, String),
 }
 #[derive(Default)]
@@ -87,6 +88,7 @@ impl MotionApp {
                 self.library.notice = match op {
                     "restore" => "Restored to your library",
                     "trash" => "Moved to Trash",
+                    "delete_permanently" => "Project permanently deleted",
                     "duplicate" => "Copy saved",
                     _ => "Project renamed",
                 }
@@ -108,6 +110,9 @@ impl MotionApp {
             return;
         }
         let mut args = json!({"action":op,"ids":ids});
+        if op == "delete_permanently" {
+            args["confirm_id"] = json!(ids[0]);
+        }
         if let Some(name) = title {
             args["title"] = name.into()
         }
@@ -186,6 +191,17 @@ impl MotionApp {
                         ui.label("You can restore these projects from Trash.");
                         ("Move to Trash", true)
                     }
+                    Prompt::Permanent(id) => {
+                        ui.heading("Delete forever?");
+                        let project = self.library.trash.iter().find(|p| p["id"] == id.as_str());
+                        if let Some(row) = project {
+                            ui.add(egui::Label::new(RichText::new(row["title"].as_str().unwrap_or("Untitled")).strong()).truncate());
+                            ui.label("This permanently deletes the project and its bundled media and fonts. This cannot be undone.");
+                        } else {
+                            ui.label("This project is no longer in Trash.");
+                        }
+                        ("Delete forever", project.is_some())
+                    }
                     Prompt::Rename(_, title) => {
                         ui.heading("Rename project");
                         ui.add(
@@ -205,7 +221,7 @@ impl MotionApp {
                         ui.end_row();
                     }
                     ui.add_enabled_ui(enabled, |ui| {
-                        let fill = if action == "Move to Trash" {
+                        let fill = if matches!(action, "Move to Trash" | "Delete forever") {
                             Color32::from_rgb(184, 48, 70)
                         } else {
                             p.segmented_active_bg
@@ -229,6 +245,7 @@ impl MotionApp {
             return;
         }
         match prompt {
+            Prompt::Permanent(id) => self.manage(ctx, "delete_permanently", vec![id], None),
             Prompt::Trash(ids) => self.manage(ctx, "trash", ids, None),
             Prompt::Rename(id, title) => self.manage(ctx, "rename", vec![id], Some(title)),
         }
@@ -326,16 +343,38 @@ pub(super) fn projects(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             egui::ComboBox::from_id_salt("library-sort")
-                .width(108.)
+                .width(132.)
+                .height(168.)
                 .selected_text(match app.project_sort {
                     ProjectSort::Date => "Sort by Date",
                     ProjectSort::Fps => "Sort by FPS",
                     ProjectSort::Name => "Sort by Name",
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut app.project_sort, ProjectSort::Date, "Sort by Date");
-                    ui.selectable_value(&mut app.project_sort, ProjectSort::Name, "Sort by Name");
-                    ui.selectable_value(&mut app.project_sort, ProjectSort::Fps, "Sort by FPS");
+                    ui.set_min_width(145.);
+                    ui.spacing_mut().interact_size.y = 40.;
+                    for (kind, label) in [
+                        (ProjectSort::Date, "Sort by Date"),
+                        (ProjectSort::Name, "Sort by Name"),
+                        (ProjectSort::Fps, "Sort by FPS"),
+                    ] {
+                        let selected = app.project_sort == kind;
+                        let text = if selected {
+                            format!("✓  {label}")
+                        } else {
+                            format!("    {label}")
+                        };
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 40.],
+                                egui::Button::selectable(selected, text),
+                            )
+                            .clicked()
+                        {
+                            app.project_sort = kind;
+                            ui.close();
+                        }
+                    }
                 });
         });
     });
@@ -412,6 +451,14 @@ pub(super) fn projects(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
                     app.manage(ctx, "restore", selected, None)
                 } else {
                     app.library.prompt = Some(Prompt::Trash(selected))
+                }
+            } else if trash
+                && !app.library.incomplete
+                && app.library.selected.len() == 1
+                && control(ui, "Delete forever", p.danger)
+            {
+                if let Some(id) = app.library.selected.first() {
+                    app.library.prompt = Some(Prompt::Permanent(id.clone()));
                 }
             }
         } else {
@@ -592,6 +639,26 @@ pub(super) fn thumbnail(p: &egui::Painter, r: egui::Rect, project: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_trash_restore_and_permanent_delete_refresh_the_library() {
+        crate::server::with_temporary_library(|| {
+            let ctx = egui::Context::default();
+            let mut app = MotionApp::default();
+            crate::server::test_mcp("layer_add", json!({"kind":"text","text":"Sample"}));
+            app.apply_library(crate::server::ui_projects().unwrap());
+            let id = app.projects[0]["id"].as_str().unwrap().to_owned();
+            app.manage(&ctx, "trash", vec![id.clone()], None);
+            assert_eq!(app.library.trash[0]["id"], id);
+            app.manage(&ctx, "restore", vec![id.clone()], None);
+            assert_eq!(app.projects[0]["id"], id);
+            assert!(app.library.trash.is_empty());
+            app.manage(&ctx, "trash", vec![id.clone()], None);
+            app.manage(&ctx, "delete_permanently", vec![id], None);
+            assert!(app.library.trash.is_empty() && app.projects.is_empty());
+            assert_eq!(app.library.notice, "Project permanently deleted");
+        });
+    }
+
     #[test]
     fn failed_or_incomplete_update_keeps_selection_and_projects() {
         let mut app = MotionApp::default();

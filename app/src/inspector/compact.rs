@@ -67,6 +67,16 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
     if s.selected().is_none() {
         return false;
     }
+    // Reserve vertical swipes for the position pad while it fits the panel.
+    if s.tab == Transform
+        && !s.transform_curve_open
+        && !s.editing_keys()
+        && s.transform_subtab == TransformSubTab::Position
+        && area.height() >= 200.
+    {
+        block(ui, area.shrink2(Vec2::new(6., 4.)), |ui| transform(ui, s));
+        return true;
+    }
     if !matches!(
         s.tab,
         ColorFill | Blending | EditShape | LayerActions | Camera | Drawing | BorderShadow | Effects

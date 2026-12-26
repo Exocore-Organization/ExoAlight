@@ -6,12 +6,15 @@ use storage::{load_project, save_project};
 mod catalog;
 pub(crate) mod exports;
 mod library;
+#[cfg(any(target_os = "android", test))]
+pub(crate) use library::placeholder;
 mod live;
 pub(crate) mod tunnel;
 
 #[cfg(target_os = "android")]
 pub(crate) use live::repaint_window;
 pub(crate) use live::{generation as live_generation, watch_window};
+mod transfer;
 mod view;
 mod workspace;
 #[cfg(test)]
@@ -389,11 +392,11 @@ fn tool_catalog() -> Value {
         {"name":"effect_inspect","description":"Read an installed effect definition by its relative JSON path.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"project_get","description":"Read the active ExoAlight project and its editor layers.","inputSchema":{"type":"object","properties":{}}},
         {"name":"project_set_title","description":"Set the active project title.","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},
-        {"name":"layer_add","description":"Create a real editor layer at the current playhead.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
+        {"name":"layer_add","description":"Insert above earlier shots. Defaults from playhead to project end. Supply start_frame and exclusive end_frame or finish each shot with scene_cut. Use shape with vector contours for vector drawing, drawing with strokes for freehand, text for titles, group for an empty group, null for a controller or camera.","inputSchema":{"type":"object","properties":{"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"vector":{"type":"object"},"strokes":{"type":"array"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
         {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
         {"name":"layer_delete","description":"Delete a layer from the active project.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_duplicate","description":"Duplicate a layer with a new ID.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
-        {"name":"layer_split","description":"Split a layer at the current playhead.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"frame":{"type":"integer"}},"required":["layer_id"]}},
+        {"name":"layer_split","description":"Split at a project frame or the playhead, preserving media source offsets.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"frame":{"type":"integer","minimum":0}},"required":["layer_id"]}},
         {"name":"timeline_set_playhead","description":"Set the active project playhead in frames.","inputSchema":{"type":"object","properties":{"frame":{"type":"integer","minimum":0}},"required":["frame"]}},
         {"name":"layer_effect_add","description":"Apply catalog defaults or preset code. Reuses an existing instance of that effect on this layer.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"effect_type":{"type":"string"},"parameters":{"type":"object"},"preset":{"type":"string"},"keyframes":{"type":"object"}},"required":["layer_id","effect_type"]}},
         {"name":"layer_effect_remove","description":"Remove an effect from a layer.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"effect_id":{"type":"string"}},"required":["layer_id","effect_id"]}}
@@ -402,12 +405,20 @@ fn tool_catalog() -> Value {
         t["inputSchema"]["additionalProperties"] = false.into();
     }
     list.as_array_mut().unwrap().extend(catalog::extra());
+    list.as_array_mut().unwrap().extend(transfer::tools());
     list
 }
+
+const EDITING_SKILL: &str = include_str!("../../mcp/skills/SKILL.md");
+const GALLERY_SKILL: &str = include_str!("../../mcp/skills/gallery.md");
+const MEDIA_SKILL: &str = include_str!("../../mcp/docs/transfer.md");
+const CUTS_SKILL: &str = include_str!("../../mcp/skills/cuts.md");
+const EDITING_INSTRUCTIONS: &str = "Always check media_list and skill_read topic media first. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
 
 fn guide(port: u16) -> String {
     use std::fmt::Write;
     let mut guide = include_str!("../../mcp/docs/guide.md").replace("{port}", &port.to_string());
+    guide.push_str(MEDIA_SKILL);
     let tools = tool_catalog();
     let tools = tools.as_array().unwrap();
     writeln!(guide, "\n## Tool reference ({} tools)\n", tools.len()).unwrap();
@@ -578,13 +589,21 @@ fn layer_create(args: &Value) -> Result<Value, String> {
     }
     let mut project = active_project()?;
     let fps = project.frame_rate.numerator as f64 / project.frame_rate.denominator as f64;
-    let duration = project.duration_frames as f64 / fps;
-    let frame = project
-        .metadata
-        .get(PLAYHEAD_KEY)
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(project.duration_frames.saturating_sub(1));
+    let end = args["end_frame"]
+        .as_u64()
+        .unwrap_or(project.duration_frames);
+    let frame = args["start_frame"].as_u64().unwrap_or_else(|| {
+        project
+            .metadata
+            .get(PLAYHEAD_KEY)
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(project.duration_frames.saturating_sub(1))
+    });
+    if frame >= end || end > project.duration_frames {
+        return Err("Require 0 <= start_frame < end_frame <= project duration".into());
+    }
+    let duration = end as f64 / fps;
     let start = frame as f64 / fps;
     let layers = layers_mut(&mut project)?;
     let number = layers
@@ -646,10 +665,22 @@ fn layer_create(args: &Value) -> Result<Value, String> {
     }) {
         return Err("color must contain four integer channels in 0..=255".into());
     }
+    for (key, expected) in [("vector", "shape"), ("strokes", "drawing")] {
+        if let Some(payload) = args.get(key) {
+            if kind != expected {
+                return Err(format!("{key} requires kind {expected}"));
+            }
+            layer[key] = payload.clone();
+        }
+    }
+    serde_json::from_value::<crate::state::Layer>(layer.clone())
+        .map_err(|e| format!("Invalid layer: {e}"))?;
     let layers = layers_mut(&mut project)?;
-    layers.push(layer.clone());
+    layers.insert(0, layer.clone());
     store_project(&project)?;
-    Ok(json!({"layer":layer,"project_id":project.id}))
+    Ok(
+        json!({"layer":layer,"project_id":project.id,"start_frame":frame,"end_frame":end,"next_step":"Finish each shot with scene_cut or layer_effect_add. Check timeline_review and project_preview with compare_layer_id."}),
+    )
 }
 
 fn valid_rgba(value: &Value) -> bool {
@@ -942,16 +973,26 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         .find(|t| t["name"] == name)
         .ok_or_else(|| format!("unknown tool: {name}"))?["inputSchema"];
     catalog::validate(schema, args, "arguments")?;
-    if matches!(name, "editor_view" | "home_navigate") && args.to_string().len() > 65536 {
+    if matches!(name, "editor_view" | "home_navigate" | "layer_select")
+        && args.to_string().len() > 65536
+    {
         return Err("UI request too large".into());
     }
     let _guard = match name {
-        "assets_list" | "effect_inspect" | "effect_list" | "effect_get" | "home_navigate"
-        | "project_get" | "editor_get" | "editor_view" | "layer_list" | "layer_get"
-        | "frame_preview" | "project_preview" => None,
+        "skill_read" | "timeline_review" | "assets_list" | "effect_inspect" | "effect_list"
+        | "effect_get" | "home_navigate" | "project_get" | "editor_get" | "editor_view"
+        | "layer_list" | "layer_get" | "frame_preview" | "project_preview" | "layer_locate"
+        | "layer_select" | "template_list" | "template_download" | "media_upload"
+        | "media_import" | "export_download" | "export_status" | "export_discard" => None,
         _ => Some(session_lock()?),
     };
     match name {
+        "skill_read" => {
+            let topic = args["topic"].as_str().unwrap_or("editing");
+            Ok(
+                json!({"topic":topic, "markdown":match topic {"media"=>MEDIA_SKILL,"cuts"=>CUTS_SKILL,"gallery"=>GALLERY_SKILL,_=>EDITING_SKILL}}),
+            )
+        }
         "assets_list" => list_assets(args),
         "effect_inspect" => inspect_effect(args),
         "project_get" => active_project()
@@ -972,6 +1013,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "layer_add" => layer_create(args),
         "layer_update" => layer_update(args),
         "timeline_set_playhead" => timeline_set_playhead(args),
+        name if transfer::handles(name) => transfer::call(name, args),
         _ => workspace::call(name, args),
     }
 }
@@ -1012,22 +1054,51 @@ pub fn run_stdio() -> std::io::Result<()> {
 }
 
 fn rpc(request: Value, port: u16) -> Option<Value> {
+    rpc_response(request, port, false)
+}
+
+fn rpc_response(request: Value, port: u16, remote: bool) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
     let params = &request["params"];
     let docs_url = format!("http://localhost:{port}/mcp/docs");
+    let skills_url = format!("http://localhost:{port}/mcp/skills/");
+    let gallery_url = format!("{skills_url}gallery");
+    let media_url = format!("{skills_url}media");
+    let cuts_url = format!("{skills_url}cuts");
     let result = match method {
         "initialize" => Some(
-            json!({"protocolVersion":"2025-03-26","instructions":"Read the guide via resources/list and resources/read, or GET /mcp/docs in the native app, for workflows, tool inputs, examples and preview limits. Start with home_get or editor_get before changing the shared project. Inspect project_preview images before and after edits. Discover effects with effect_list and check effect_get before applying them.","capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false}},"serverInfo":{"name":"exoalign-local","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion":"2025-03-26","instructions":format!("{EDITING_INSTRUCTIONS} Start with home_get or editor_get before changing the shared project."),"capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false}},"serverInfo":{"name":"exoalign-local","version":env!("CARGO_PKG_VERSION")}}),
         ),
         "notifications/initialized" | "notifications/cancelled" => None,
         "ping" => Some(json!({})),
         "resources/list" => Some(
-            json!({"resources":[{"uri":docs_url,"name":"ExoAlight MCP guide","description":"Home, editing, effects, previews and all tool schemas","mimeType":"text/plain"}]}),
+            json!({"resources":[{"uri":docs_url,"name":"ExoAlight MCP guide","description":"Home, editing, effects, previews and all tool schemas","mimeType":"text/plain"},
+                {"uri":skills_url,"name":"Editable motion design","description":"Read first. Native layers, real text, effects and visual review","mimeType":"text/markdown"},
+                {"uri":gallery_url,"name":"Gallery walkthrough","description":"Build and review an editable gallery scene from scratch","mimeType":"text/markdown"},
+                {"uri":cuts_url,"name":"Timed shots and effects","description":"Frame cuts, optional groups and visual effect checks","mimeType":"text/markdown"},
+                {"uri":media_url,"name":"Media and audio","description":"Upload, persist, extract and check the soundtrack","mimeType":"text/markdown"}]}),
         ),
         "resources/templates/list" => Some(json!({"resourceTemplates":[]})),
         "resources/read" if params["uri"] == docs_url => {
             Some(json!({"contents":[{"uri":docs_url,"mimeType":"text/plain","text":guide(port)}]}))
+        }
+        "resources/read"
+            if params["uri"] == skills_url
+                || params["uri"] == gallery_url
+                || params["uri"] == cuts_url
+                || params["uri"] == media_url =>
+        {
+            let text = if params["uri"] == media_url {
+                MEDIA_SKILL
+            } else if params["uri"] == cuts_url {
+                CUTS_SKILL
+            } else if params["uri"] == gallery_url {
+                GALLERY_SKILL
+            } else {
+                EDITING_SKILL
+            };
+            Some(json!({"contents":[{"uri":params["uri"],"mimeType":"text/markdown","text":text}]}))
         }
         "resources/read" => Some(json!({"__error":{"code":-32002,"message":"resource not found"}})),
         "tools/list" => Some(json!({"tools":tool_catalog()})),
@@ -1036,6 +1107,11 @@ fn rpc(request: Value, port: u16) -> Option<Value> {
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
             let response = live::run(name, args);
+            let response = if remote {
+                tunnel::client_result(name, response)
+            } else {
+                response
+            };
             Some(match response {
                 Ok(mut metadata) if name == "project_preview" => {
                     // Hand pixels to vision clients once, outside both text and structured JSON.
@@ -1070,7 +1146,7 @@ fn respond(
 ) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)
@@ -1084,7 +1160,7 @@ fn project_response(
     let (project, tag) = snapshot;
     match serde_json::to_vec(&project) {
         Ok(body) => {
-            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nETag: \"{tag}\"\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nETag: \"{tag}\"\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n", body.len())?;
             stream.write_all(&body)
         }
         Err(e) => respond(
@@ -1192,12 +1268,12 @@ fn serve_request<S: Read + Write>(
                 })
                 .unwrap_or(0);
             if let Some((key, _)) = gateway {
-                if !tunnel::authorized(&headers, key) {
+                if tunnel::private_route(&headers, key).is_none() {
                     return respond(
                         &mut stream,
                         "401 Unauthorized",
                         "text/plain",
-                        b"Bearer token required",
+                        b"Private MCP link required",
                     );
                 }
                 if length > 1024 * 1024 {
@@ -1257,24 +1333,44 @@ fn serve_request<S: Read + Write>(
     }
     let mut request_parts = headers.lines().next().unwrap_or("").split_whitespace();
     let method = request_parts.next().unwrap_or("");
-    let route = request_parts
+    let mut route = request_parts
         .next()
         .unwrap_or("")
         .split('?')
         .next()
         .unwrap_or("");
     if let Some((key, stop)) = gateway {
-        if stop.load(Ordering::Acquire) || !tunnel::authorized(&headers, key) {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(private_route) = tunnel::private_route(&headers, key) else {
             return respond(
                 &mut stream,
                 "401 Unauthorized",
                 "text/plain",
-                b"Bearer token required",
+                b"Private MCP link required",
             );
-        }
+        };
+        route = private_route;
         if !matches!(
             (method, route),
-            ("POST", "/mcp" | "/mcp/") | ("GET", "/mcp/docs" | "/mcp/docs/")
+            ("POST", "/mcp" | "/mcp/")
+                | (
+                    "GET",
+                    "/mcp/docs"
+                        | "/mcp/docs/"
+                        | "/mcp/skills"
+                        | "/mcp/skills/"
+                        | "/mcp/skills/gallery"
+                        | "/mcp/skills/gallery/"
+                        | "/mcp/skills/media"
+                        | "/mcp/skills/media/"
+                        | "/mcp/skills/cuts"
+                        | "/mcp/skills/cuts/"
+                        | "/mcp/templates"
+                        | "/mcp/templates/"
+                        | "/mcp/templates/magnetic-illit.zip"
+                )
         ) {
             return respond(
                 &mut stream,
@@ -1480,7 +1576,26 @@ fn serve_request<S: Read + Write>(
             &mut stream,
             "200 OK",
             "application/json",
-            br#"{"name":"ExoAlight local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","tools":"/mcp/tools","docs":"/mcp/docs"}"#,
+            br#"{"name":"ExoAlight local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","tools":"/mcp/tools","docs":"/mcp/docs","skills":"/mcp/skills/"}"#,
+        ),
+        ("GET", "/mcp/templates" | "/mcp/templates/") => respond(
+            &mut stream, "200 OK", "application/json",
+            json!({"templates":[{"id":"magnetic-illit","title":"Magnetic • ILLIT","url":if gateway.is_some() { "templates/magnetic-illit.zip" } else { "/mcp/templates/magnetic-illit.zip" },"bytes":crate::templates::MAGNETIC.len()}]}).to_string().as_bytes(),
+        ),
+        ("GET", "/mcp/templates/magnetic-illit.zip") => respond(
+            &mut stream, "200 OK", "application/zip", crate::templates::MAGNETIC,
+        ),
+        ("GET", "/mcp/skills" | "/mcp/skills/") => respond(
+            &mut stream, "200 OK", "text/markdown; charset=utf-8", EDITING_SKILL.as_bytes(),
+        ),
+        ("GET", "/mcp/skills/media" | "/mcp/skills/media/") => respond(
+            &mut stream, "200 OK", "text/markdown; charset=utf-8", MEDIA_SKILL.as_bytes(),
+        ),
+        ("GET", "/mcp/skills/cuts" | "/mcp/skills/cuts/") => respond(
+            &mut stream, "200 OK", "text/markdown; charset=utf-8", CUTS_SKILL.as_bytes(),
+        ),
+        ("GET", "/mcp/skills/gallery" | "/mcp/skills/gallery/") => respond(
+            &mut stream, "200 OK", "text/markdown; charset=utf-8", GALLERY_SKILL.as_bytes(),
         ),
         ("GET", "/mcp/docs") | ("GET", "/mcp/docs/") => respond(
             &mut stream, "200 OK", "text/plain; charset=utf-8", guide(port).as_bytes(),
@@ -1587,7 +1702,11 @@ pub struct EmbeddedServer {
 }
 
 impl EmbeddedServer {
-    fn start(port: u16) -> std::io::Result<Self> {
+    pub(crate) fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn start(port: u16) -> std::io::Result<Self> {
         let listener = bind_local_listener(port)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let server_shutdown = Arc::clone(&shutdown);
@@ -1603,7 +1722,7 @@ impl EmbeddedServer {
 
 impl Drop for EmbeddedServer {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
+        self.shutdown();
         if let Some(thread) = self.thread.take() {
             match thread.join() {
                 Ok(Ok(())) => {}

@@ -45,15 +45,24 @@ impl Movie {
                 .map(|_| ())
         })
     }
-    pub(crate) fn reader(path: &Path, [w, h]: [usize; 2]) -> Result<Self, String> {
+    pub(crate) fn reader(
+        path: &Path,
+        [w, h]: [usize; 2],
+        constant_fps: f64,
+    ) -> Result<Self, String> {
         with_activity("Android cannot open this video", |env, activity| {
             let path = env.new_string(path.to_string_lossy())?;
             let reader = env
                 .call_method(
                     activity,
                     "openVideoReader",
-                    "(Ljava/lang/String;II)Ljava/lang/Object;",
-                    &[(&path).into(), JValue::Int(w as i32), JValue::Int(h as i32)],
+                    "(Ljava/lang/String;IID)Ljava/lang/Object;",
+                    &[
+                        (&path).into(),
+                        JValue::Int(w as i32),
+                        JValue::Int(h as i32),
+                        JValue::Double(constant_fps),
+                    ],
                 )?
                 .l()?;
             env.new_global_ref(reader).map(Self)

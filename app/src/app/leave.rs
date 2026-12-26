@@ -10,7 +10,9 @@ pub(super) struct Exit {
 impl MotionApp {
     pub(super) fn exit_pending(&self) -> bool {
         self.session_sync_enabled
-            && (self.remote.conflict || self.editor.as_ref().is_some_and(|s| s.dirty))
+            && (self.remote.saving()
+                || self.remote.conflict
+                || self.editor.as_ref().is_some_and(|s| s.dirty))
     }
     pub(super) fn navigate_after_save(&mut self, ctx: &egui::Context) {
         let unsaved = self.exit_pending();

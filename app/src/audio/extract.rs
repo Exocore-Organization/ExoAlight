@@ -168,6 +168,14 @@ fn demux(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub(crate) fn soundtrack(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let moov = child(bytes, b"moov").ok_or("Cannot inspect this MP4. Check the original file.")?;
+    if audio_track(moov).is_none() {
+        return Err("No audio stream in this MP4 copy. Check media_list for an original with sound or a separate track.".into());
+    }
+    demux(bytes).ok_or_else(|| "Audio stream present but extraction failed. Use a self-contained MP4 with supported AAC or upload the original audio separately.".into())
+}
+
 pub(crate) fn extract(s: &mut EditorState) -> Result<String, String> {
     let layer = s.selected().ok_or("Select a video layer")?;
     let (index, video) = s
@@ -190,8 +198,7 @@ pub(crate) fn extract(s: &mut EditorState) -> Result<String, String> {
         .iter()
         .find(|m| m.id == clip.media_id && m.kind == MediaKind::Video)
         .ok_or("Select an MP4 video")?;
-    let audio = demux(&crate::media::bytes(&media.uri)?)
-        .ok_or("No supported audio track. Use an MP4 with AAC sound.")?;
+    let audio = soundtrack(&crate::media::bytes(&media.uri)?)?;
     let path = s.group_path.clone();
     let v = video.clone();
     let frame = (video.start_sec * s.fps()).round() as u64;

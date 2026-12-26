@@ -56,7 +56,7 @@ impl Picker {
         } else {
             (
                 "Choose a photo or video",
-                &["mp4", "png", "jpg", "jpeg", "webp", "bmp"],
+                &["mp4", "png", "jpg", "jpeg", "webp", "bmp", "gif"],
             )
         };
         let done = move |result: ResultItem| {

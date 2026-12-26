@@ -42,7 +42,7 @@ pub(crate) fn bytes(uri: &str) -> Result<Vec<u8>, String> {
     raw(uri.strip_prefix(VIDEO).ok_or("Choose an embedded MP4")?)
 }
 
-fn validate_dimensions(w: u32, h: u32) -> Result<(), String> {
+pub(crate) fn validate_dimensions(w: u32, h: u32) -> Result<(), String> {
     if w == 0 || h == 0 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 32 * 1024 * 1024 {
         return Err("Choose media up to 8192 px per side and 32 megapixels".into());
     }
@@ -56,9 +56,13 @@ pub(crate) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage, String> 
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
+    let gif = reader.format() == Some(image::ImageFormat::Gif);
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
     validate_dimensions(w, h)?;
+    if gif && u64::from(w) * u64::from(h) > 8_388_608 {
+        return Err("Animated GIF exceeds 8 megapixels".into());
+    }
     if decoder.total_bytes() > 128 * 1024 * 1024 {
         return Err("Decoded image exceeds 128 MiB".into());
     }
@@ -101,7 +105,7 @@ impl Asset {
         Ok(asset)
     }
 
-    fn read(name: &str, bytes: Vec<u8>) -> Result<Self, String> {
+    pub(crate) fn read(name: &str, bytes: Vec<u8>) -> Result<Self, String> {
         if bytes.is_empty() || bytes.len() > LIMIT {
             return Err(SIZE_ERROR.into());
         }
@@ -116,7 +120,8 @@ impl Asset {
                 image::ImageFormat::Jpeg => "image/jpeg",
                 image::ImageFormat::WebP => "image/webp",
                 image::ImageFormat::Bmp => "image/bmp",
-                _ => return Err("Choose PNG, JPEG, WebP, BMP or MP4".into()),
+                image::ImageFormat::Gif => "image/gif",
+                _ => return Err("Choose PNG, JPEG, WebP, BMP, GIF or MP4".into()),
             };
             let image = decode_image(&bytes)?;
             let dimensions = [image.width(), image.height()];

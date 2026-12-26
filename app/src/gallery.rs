@@ -7,6 +7,10 @@ fn artwork() -> &'static HashMap<&'static str, &'static [u8]> {
     ART.get_or_init(|| {
         let mut bytes = include_bytes!("../assets/effect-art.bin").as_slice();
         let mut map = HashMap::new();
+        map.insert(
+            "magnetic-illit",
+            include_bytes!("../assets/magnetic.jpg").as_slice(),
+        );
         while !bytes.is_empty() {
             let n = u16::from_le_bytes(bytes[..2].try_into().unwrap()) as usize;
             let size = u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as usize;

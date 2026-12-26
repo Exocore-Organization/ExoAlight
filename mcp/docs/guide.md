@@ -1,12 +1,34 @@
-# ExoAlight local MCP
+# ExoAlight MCP
+
+## Before the first edit
+
+Read **/mcp/skills/** for the editable design workflow and **/mcp/skills/gallery** for a worked gallery scene. Append /skills/ or /skills/gallery to the copied private MCP URL when connecting through a tunnel. Read **/mcp/skills/cuts** for an executable three-shot sequence. These guides are available through resources/read and through these tool calls.
+
+~~~json
+{"name":"skill_read","arguments":{"topic":"editing"}}
+{"name":"skill_read","arguments":{"topic":"gallery"}}
+{"name":"skill_read","arguments":{"topic":"cuts"}}
+~~~
+
+Build from scratch using native layers. Never use a generated full-scene image or a sequence of flattened slides as an editable design. Keep artwork separate from frames, layout and real text layers. Apply purposeful effects and inspect project_preview images at key frames. Use the guide below to look up tools, inputs and time units.
 
 Launch the native ExoAlight app to use HTTP. Read this guide at http://localhost:{port}/mcp/docs. It is generated from the running tool catalog. Use GET /mcp/tools for machine-readable JSON schemas. MCP clients can also discover this guide with resources/list and fetch its URI with resources/read. The server listens on IPv4 loopback. If localhost resolves only to IPv6 use 127.0.0.1. Use the MCP button on Home or in the editor to copy the local link or send a test ping.
 
 ## Connect a remote AI
 
-Open a project locally. In MCP choose **Start temporary tunnel**. Test the link, then configure a trusted MCP client with the HTTPS URL and an `Authorization: Bearer <session token>` header. Use the client's protected credential field. Keep the token out of prompts, URLs and logs. The client must support JSON POST responses and custom headers. No OAuth or SSE is required. Stop the tunnel when done. Enabling **Start a new tunnel each launch** creates a new address and token each session.
+Choose **MCP → Start temporary tunnel → Copy URL**. Paste the entire private URL into the MCP client's server field. No separate token, custom authorization header, OAuth or SSE is needed. Use **Copy docs** for the guide. Treat both links as passwords. Avoid logging requests or sharing screenshots of the full links. **Stop tunnel** revokes access. Starting another tunnel creates a new link.
 
-Only POST /mcp and GET /mcp/docs are available remotely, both with authentication. Use tools/list for the current subset and editor_get before editing. Anyone with the URL and token can inspect and change your active project. Stop sharing before switching projects. Library management, file imports and disk exports stay local. For Gravity Pop, first create a blank project locally with the example settings and skip project_create when using the tunnel.
+POST to the copied URL. Append /docs or /templates to that exact URL for GET requests. Read tools/list for the exact remote set. The full link grants access to list, open, edit and download projects including embedded assets. Clients can add media, delete layers and create temporary renders. Use project_manage for Trash and Restore. Permanent deletion over a tunnel requires the owner to enable it in MCP settings. Refresh tools/list after permissions change. Raw project imports, save_element, Home navigation, file APIs and permanent exports stay local. Use project_list, then project_open only for the project the user requested. Confirm editor_get.project.id before editing. Use project_duplicate for a rollback copy.
+
+### Editable templates
+
+For Magnetic • ILLIT, inspect the ZIP with template_download, decode the returned base64 as binary, or fetch GET /mcp/templates/magnetic-illit.zip. Both methods leave the user's project open. To study the timeline in the editor, template_open creates a new editable copy and switches projects. Read editor_get, then inspect the nested layer IDs, markers and effect tracks using layer_get. Check motion with a short temporary render.
+
+```json
+{"name":"template_list","arguments":{}}
+{"name":"template_download","arguments":{"id":"magnetic-illit"}}
+{"name":"template_open","arguments":{"id":"magnetic-illit"}}
+```
 
 ## Connect
 
@@ -19,7 +41,7 @@ Send JSON with Content-Type application/json to http://localhost:{port}/mcp. Eac
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"home_get","arguments":{}}}
 ```
 
-Notifications return HTTP 202. Inspect error and result.isError even on HTTP 200. Successful calls return result.structuredContent and result.content[0].text. For a simple HTTP client, POST the inner params object to /api/tool to get the result directly. The request body limit is 64 MiB.
+Notifications return HTTP 202. Inspect error and result.isError even on HTTP 200. Successful calls return result.structuredContent and result.content[0].text. For a simple HTTP client, POST the inner params object to /api/tool to get the result directly. Local requests allow 64 MiB. Tunnel requests allow 1 MiB including JSON and base64. Use chunked uploads for larger inputs. The /api routes in this guide are local only.
 
 ## Work on the right project
 
@@ -31,7 +53,7 @@ The following examples use the short /api/tool format. For MCP, send each object
 
 Read the lessons array from home_get. Open a lesson by number from 1 through 8 with home_navigate. Omit lesson on the next navigation to close it. The observed UI includes reduce_motion and up to 200 selected_projects IDs. The cover field gives simple vector shapes for library previews. Use project_preview for visual inspection.
 
-Only move projects the user selected. Use project_list to check IDs first. The trash action moves files into the local Trash folder. Restore uses IDs from the trash array. Removing the active project starts an empty session. The library keeps the original files until restored.
+Only move projects the user selected. Use project_list to check IDs first. The trash action moves files into the local Trash folder. Restore uses IDs from the trash array. Removing the active project starts an empty session. The library keeps the original files until restored or permanently deleted. For permanent deletion, obtain explicit user approval, recheck the ID in project_list.trash, and pass exactly one matching ID in ids and confirm_id. This permanently removes the project and its bundled files. There is no undo.
 
 ```json
 {"name":"home_get","arguments":{"query":"Demo","sort":"name"}}
@@ -44,6 +66,7 @@ Only move projects the user selected. Use project_list to check IDs first. The t
 {"name":"project_manage","arguments":{"action":"duplicate","ids":["PROJECT"]}}
 {"name":"project_manage","arguments":{"action":"trash","ids":["PROJECT","SECOND_PROJECT"]}}
 {"name":"project_manage","arguments":{"action":"restore","ids":["PROJECT","SECOND_PROJECT"]}}
+{"name":"project_manage","arguments":{"action":"delete_permanently","ids":["TRASHED_ID"],"confirm_id":"TRASHED_ID"}}
 {"name":"project_open","arguments":{"id":"PROJECT"}}
 {"name":"project_duplicate","arguments":{"title":"Working copy"}}
 {"name":"project_create","arguments":{"title":"Demo","width":1080,"height":1920,"fps":30}}
@@ -54,7 +77,24 @@ Only move projects the user selected. Use project_list to check IDs first. The t
 
 ### Editor and timeline
 
-layer_add returns layer.id. layer_get and layer_duplicate return the layer directly. layer_list includes group children in timeline order. layer_move uses a final index within that list. Multi-layer operations require siblings. Grouping returns the new group's id. Mask and exclude are group modes. Use a null layer as a parent controller. Set parent_id to null to detach.
+### Build and check each shot
+
+Choose frame ranges from the action, reading time and sound. For a sequence, construct the earliest shot first. Each later shot starts farther right on a higher row. Keep audio, shared backgrounds and intentional overlays independent. Frame ranges include start_frame and exclude end_frame. In a 30 fps project these two adjacent titles share the boundary at frame 30. Replace the project and layer IDs with returned IDs.
+
+~~~json
+{"name":"layer_add","arguments":{"kind":"text","text":"First","start_frame":0,"end_frame":30}}
+{"name":"scene_cut","arguments":{"project_id":"PROJECT","layer_ids":["FIRST"],"start_frame":0,"end_frame":30,"transition":"focus_in","marker":true}}
+{"name":"layer_add","arguments":{"kind":"text","text":"Next","start_frame":30,"end_frame":60}}
+{"name":"scene_cut","arguments":{"project_id":"PROJECT","layer_ids":["NEXT"],"start_frame":30,"end_frame":60,"transition":"focus_out","marker":true}}
+{"name":"timeline_review","arguments":{"project_id":"PROJECT"}}
+{"name":"project_preview","arguments":{"project_id":"PROJECT","frame":59,"compare_layer_id":"NEXT"}}
+~~~
+
+scene_cut trims existing sibling visuals within their current ranges and saves once. Specify group_name only for two or more adjacent layers that belong together. The default focus_in or explicit focus_out writes real boxblur keyframes on the first ID or effect_layer_id. Use clean to preserve existing effects or to apply a different catalog effect yourself. Check the shot timing before animating. Use layer_cut to move, layer_trim to extend and layer_split for separate source sections.
+
+editor_get.editing_review and timeline_review flag missing supported effects, stacks with identical timing and uncovered ranges. This is a structural check. Overlays and long holds may be intentional. To measure visible changes, project_preview with compare_layer_id renders once normally and once with that layer's effects bypassed in memory. It returns the original PNG and effect_check.changed_pixels for that preview resolution. Check the strongest effect frame and the settled frame, plus both sides of each cut. A zero count can be correct during a hold. For motion and sound, review a temporary MP4.
+
+New layers appear at index 0, above older layers. Build the background first. layer_add returns layer.id. layer_get and layer_duplicate return the layer directly. layer_list includes group children in timeline order. layer_move uses a final index within that list. Multi-layer operations require siblings. Grouping returns the new group's id. Mask and exclude are group modes. Use a null layer as a parent controller. Set parent_id to null to detach.
 
 ```json
 {"name":"editor_get","arguments":{}}
@@ -78,6 +118,40 @@ layer_add returns layer.id. layer_get and layer_duplicate return the layer direc
 {"name":"layer_split","arguments":{"layer_id":"SECOND","frame":60}}
 {"name":"layer_delete","arguments":{"layer_id":"SECOND"}}
 ```
+
+### Selection, cuts and markers
+
+Use layer_locate for a layer's containing group path, sibling index, position and interval. The end frame is exclusive. in_range measures time only. Hidden parents, masks, opacity and effects can still change what is visible. Send layer_select to show a single or multiple selection, or editor_view with layer_ids and a tab. Each edit names its own targets independently of the current UI selection. Copy and cut paste immediately, keeping the original spacing. Copy returns fresh IDs. Cut moves existing IDs so no separate clipboard is needed. Use layer_split to divide a clip into two parts. layer_trim actions trim_start and trim_end use the editor's source limits. move_start and move_end align one edge while retaining duration.
+
+```json
+{"name":"layer_locate","arguments":{"layer_id":"LAYER"}}
+{"name":"layer_select","arguments":{"layer_ids":["LAYER","SECOND"]}}
+{"name":"layer_copy","arguments":{"layer_ids":["LAYER","SECOND"],"frame":24}}
+{"name":"layer_cut","arguments":{"layer_ids":["COPY_1","COPY_2"],"frame":36}}
+{"name":"layer_trim","arguments":{"layer_id":"COPY_1","action":"trim_end","frame":68}}
+{"name":"layer_delete_many","arguments":{"layer_ids":["COPY_1","COPY_2"]}}
+{"name":"marker_add","arguments":{"frame":24}}
+{"name":"marker_add","arguments":{}}
+{"name":"marker_remove","arguments":{"frame":24}}
+```
+
+Red markers are timing cues for beats, cuts and snapping. Single marker operations default to the saved playhead and preserve other cues. timeline_markers replaces the full list. Both return frame numbers. editor_get.markers_sec reports seconds.
+
+### Drawing and layer properties
+
+```json
+{"name":"layer_add","arguments":{"kind":"camera","name":"Focus"}}
+{"name":"layer_add","arguments":{"kind":"group","name":"Empty group"}}
+{"name":"layer_add","arguments":{"kind":"shape","name":"Triangle path","vector":{"contours":[{"points":[[0,1],[0.5,0],[1,1]],"smooth":false}]}}}
+{"name":"layer_add","arguments":{"kind":"drawing","name":"Ink","strokes":[{"points":[[0.1,0.3],[0.5,0.1],[0.9,0.7]],"size":0.015,"color":[12,65,200,255]}]}}
+{"name":"layer_update","arguments":{"layer_id":"LAYER","properties":{"shape":"Star","position":[0.5,0.4],"scale":[0.24,0.24],"rotation":12,"z":0,"skew_x":0,"skew_y":0,"aspect_lock":true}}}
+{"name":"layer_update","arguments":{"layer_id":"LAYER","properties":{"fill_mode":"solid","color":[246,164,30,255],"stroke_enabled":true,"stroke_color":[255,255,255,255],"stroke_width":2,"border_added":true,"border_enabled":true,"border_position":"outside","border_width":3,"border_color":[38,16,80,255],"shadow_enabled":true,"shadow_color":[0,0,0,255],"shadow_alpha":0.5,"shadow_size":6}}}
+{"name":"layer_update","arguments":{"layer_id":"LAYER","properties":{"blend_mode":"multiply","opacity":0.8}}}
+{"name":"layer_update","arguments":{"layer_id":"VIDEO_LAYER","properties":{"speed":1.25,"volume":70,"muted_audio":false}}}
+{"name":"layer_update","arguments":{"layer_id":"AUDIO_LAYER","properties":{"volume_keyframes":[{"time_sec":0,"value":0},{"time_sec":0.35,"value":100}],"speed_keyframes":[{"time_sec":0,"value":1},{"time_sec":2,"value":1.2}]}}}
+```
+
+Use shape for built-in contours such as Rounded Rect, Heart and Star. A vector replaces the built-in outline and uses local coordinates from 0 to 1. Freehand points use composition coordinates, with size relative to the shorter canvas edge. Set vector to null through layer_update to return to a built-in shape. Use two gradient stops in the 0–100 range, with linear, radial or sweep interpolation. Media fills take a data:image URL or builtin:Cyber Grid, builtin:Sunset Wave or builtin:Forest Mist and a fit of contain, cover or stretch. Stroke width and shadow size accept 0–40. Border width accepts 0–30. Opacity and shadow_alpha accept 0–1. Speed and volume keys use value. Transform channels are all, x, y, z, rotation, scale and skew.
 
 Position and scale are composition fractions. Rotation is in degrees. Use RGBA bytes for layer colors. Trim with start_sec and end_sec. Speed is 0.25 to 4 and volume is 0 to 200. Key arrays replace the whole track. Layer times are in project seconds. Easing accepts linear, ease-in, ease-out and ease-in-out. Use layer_get before replacing nested properties.
 
@@ -103,12 +177,13 @@ For image_add supply name and data_url such as the full data_url from frame_prev
 
 ### Effects, presets and preview
 
-Use effect_list for the in-app catalog. assets_list lists bundled effect and font paths. effect_inspect reads a definition by its listed path. Setting EXOALIGN_ROOT points those two tools at an external asset folder. Use effect_get to learn parameter IDs, types, limits and preset codes. Empty preset code means standard settings. Applying a named preset may replace keys on affected parameters. Save the returned effect id. Use layer_effect_update for incremental changes. Use empty key arrays to clear a track. Each effect keyframe uses a zero-based frame relative to the start of the layer, in increasing order. Interpolation accepts linear, hold and bezier.
+Each effect_list result explains its purpose in description. For broad searches use limit and offset, advancing offset by returned until count is reached. Start with preview_supported=true for effects that can affect rendered pixels. Verify layer_get.effects after applying, then compare project_preview at the same frame. An unsupported definition can be edited and stored but may leave pixels unchanged. assets_list lists bundled effect and font paths. effect_inspect reads a definition by its listed path. Setting EXOALIGN_ROOT points those two tools at an external asset folder. Use effect_get to learn parameter IDs, types, limits and preset codes. Empty preset code means standard settings. Applying a named preset may replace keys on affected parameters. Save the returned effect id. Use layer_effect_update for incremental changes. Use empty key arrays to clear a track. Each effect keyframe uses a zero-based frame relative to the start of the layer, in increasing order. Interpolation accepts linear, hold and bezier.
 
 ```json
 {"name":"assets_list","arguments":{"category":"fonts"}}
 {"name":"effect_inspect","arguments":{"path":"effects/brightnesscontrast.json"}}
 {"name":"effect_list","arguments":{"query":"flip"}}
+{"name":"effect_list","arguments":{"preview_supported":true,"limit":10,"offset":0}}
 {"name":"effect_get","arguments":{"effect_type":"flip","layer_id":"LAYER"}}
 {"name":"editor_view","arguments":{"tab":"browser","layer_id":"LAYER","effect_type":"flip"}}
 {"name":"effect_favorite","arguments":{"effect_type":"flip","preset":"FH","favorite":true}}
@@ -125,7 +200,7 @@ The current bundled library has 242 effects. preview_supported means the rendere
 
 ### Inspect an edit visually
 
-Use project_preview in tools/call for a screenshot of the rendered composition, without the editor UI. The first content item describes project_id, frame, width and height. The second is a native image/png block for vision models. Avoid copying its base64 into chat. In /api/tool responses, read image.data. Use frame_preview when a client specifically needs a data_url.
+Use project_preview in tools/call for a screenshot of the rendered composition, without the editor UI. The first content item describes project_id, frame, width and height. The second is a native image/png block for vision models. If editing_hint reports image-only artwork, check layer_list against the brief. A source photo is legitimate, but generated titles and layout must be rebuilt with editable layers. The hint checks saved layer types across the project and cannot detect words within pixels. Avoid copying its base64 into chat. In /api/tool responses, read image.data. Use frame_preview when a client specifically needs a data_url.
 
 ```json
 {"name":"project_preview","arguments":{"project_id":"PROJECT","frame":12,"max_size":640}}
@@ -139,18 +214,18 @@ For a cut, compare one frame before, on and after the boundary. For motion, also
 
 Try this two-second title sting in a new project when requested. A cream title stays readable while a coral heart comes into focus on the first accent. The marks are example timing for a silent composition. When working with a supplied track, use its actual accents and preserve the user's markers. Keep the audio unchanged.
 
-Send each line in order. Replace TITLE, HEART and BACK with the corresponding layer.id returned by layer_add. Layers are added from front to back. Use project_preview after each pass instead of repeatedly fetching the entire project.
+Send each line in order. Replace TITLE, HEART and BACK with the corresponding layer.id returned by layer_add. Layers are added from back to front. Use project_preview after each pass instead of repeatedly fetching the entire project.
 
 ```json
 {"name":"project_create","arguments":{"title":"Gravity Pop","width":1440,"height":1080,"fps":30}}
 {"name":"project_settings","arguments":{"duration_frames":60}}
 {"name":"timeline_markers","arguments":{"frames":[0,12,24,48]}}
-{"name":"layer_add","arguments":{"kind":"text","name":"TITLE","text":"GRAVITY","color":[255,250,205,255]}}
-{"name":"layer_update","arguments":{"layer_id":"TITLE","properties":{"position":[0.5,0.73],"scale":[0.87,0.32],"rotation":-4,"text_style":{"face":"extra_bold","italic":false,"alignment":"center"},"shadow_enabled":true,"shadow_alpha":0.6,"shadow_color":[128,17,76,255],"shadow_size":6,"opacity_keyframes":[{"time_sec":0.2,"opacity":0},{"time_sec":0.4,"opacity":1}]}}}
-{"name":"layer_add","arguments":{"kind":"shape","name":"HEART","shape":"Heart","color":[255,66,110,255]}}
-{"name":"layer_update","arguments":{"layer_id":"HEART","properties":{"transform_keyframes":[{"time_sec":0,"shape":"Heart","position":[0.5,0.46],"z":0,"scale":[0.11,0.14],"rotation":-16,"skew_x":0,"skew_y":0,"aspect_lock":true,"curve":{"Cubic":[0.2,0.7,0.35,1]}},{"time_sec":0.4,"shape":"Heart","position":[0.5,0.36],"z":0,"scale":[0.4,0.53],"rotation":6,"skew_x":0,"skew_y":0,"aspect_lock":true},{"time_sec":0.6,"shape":"Heart","position":[0.5,0.38],"z":0,"scale":[0.34,0.45],"rotation":0,"skew_x":0,"skew_y":0,"aspect_lock":true}]}}}
 {"name":"layer_add","arguments":{"kind":"shape","name":"BACK","shape":"Rectangle","color":[68,26,83,255]}}
 {"name":"layer_update","arguments":{"layer_id":"BACK","properties":{"scale":[1,1],"fill_mode":"gradient","gradient_angle":95,"gradient_stops":[{"position":0,"color":[95,32,100,255]},{"position":100,"color":[183,35,102,255]}]}}}
+{"name":"layer_add","arguments":{"kind":"shape","name":"HEART","shape":"Heart","color":[255,66,110,255]}}
+{"name":"layer_update","arguments":{"layer_id":"HEART","properties":{"transform_keyframes":[{"time_sec":0,"shape":"Heart","position":[0.5,0.46],"z":0,"scale":[0.11,0.14],"rotation":-16,"skew_x":0,"skew_y":0,"aspect_lock":true,"curve":{"Cubic":[0.2,0.7,0.35,1]}},{"time_sec":0.4,"shape":"Heart","position":[0.5,0.36],"z":0,"scale":[0.4,0.53],"rotation":6,"skew_x":0,"skew_y":0,"aspect_lock":true},{"time_sec":0.6,"shape":"Heart","position":[0.5,0.38],"z":0,"scale":[0.34,0.45],"rotation":0,"skew_x":0,"skew_y":0,"aspect_lock":true}]}}}
+{"name":"layer_add","arguments":{"kind":"text","name":"TITLE","text":"GRAVITY","color":[255,250,205,255]}}
+{"name":"layer_update","arguments":{"layer_id":"TITLE","properties":{"position":[0.5,0.73],"scale":[0.87,0.32],"rotation":-4,"text_style":{"face":"extra_bold","italic":false,"alignment":"center"},"shadow_enabled":true,"shadow_alpha":0.6,"shadow_color":[128,17,76,255],"shadow_size":6,"opacity_keyframes":[{"time_sec":0.2,"opacity":0},{"time_sec":0.4,"opacity":1}]}}}
 {"name":"project_preview","arguments":{"frame":3,"max_size":480}}
 {"name":"effect_list","arguments":{"query":"blur"}}
 {"name":"effect_get","arguments":{"effect_type":"boxblur","layer_id":"HEART"}}
@@ -201,13 +276,9 @@ Read editor_get first to verify the project, audio_tracks, layer IDs and font na
 
 Extraction copies the original AAC into a separate layer with the same timing and mutes its video. Use layer_update to change volume from 0 to 200 or set muted_audio. The media_action commands are fit, fill, stretch, flip_x, flip_y, clip, outline and save_element. Clip uses the next layer as a stencil. Outline keeps the source inside an editable outline group. Font files can be TTF or OTF up to 12 MiB. Only share typefaces you can redistribute.
 
-### Export and restore
-
-Choose zip to preserve the full editable project and its embedded assets. MP4 and GIF use FFmpeg on the host. A GIF has no audio. The width option keeps the composition aspect ratio and does not change the original canvas. Use the same running process for project_export and export_status. Poll at approximately one-second intervals until progress reaches 100 or the server returns an error. The completed path is in the host user's exocore/ExoAlight/Exports directory.
+### Restore a local project archive
 
 ```json
-{"name":"project_export","arguments":{"format":"zip"}}
-{"name":"export_status","arguments":{"id":"EXPORT_ID"}}
 {"name":"project_archive_import","arguments":{"data_url":"data:application/zip;base64,ZIP_BYTES"}}
 ```
 

@@ -14,12 +14,30 @@ final class VideoReader {
     private Canvas canvas;
     private final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    VideoReader(String path, int w, int h) throws IOException {
+    private double fps;
+    private int count, batch, first = -1;
+    private java.util.List<Bitmap> pictures;
+
+    VideoReader(String path, int w, int h, double constantFps) throws IOException {
         width = w;
         height = h;
         video = new MediaMetadataRetriever();
         try (FileInputStream in = new FileInputStream(path)) {
             video.setDataSource(in.getFD());
+            if (constantFps > 0) {
+                try {
+                    count = Integer.parseInt(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));
+                    int x = Integer.parseInt(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                    int y = Integer.parseInt(video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                    // At most 12 MiB of ARGB pictures per stream. Prefer scaled
+                    // timestamp reads for large sources or small thumbnails.
+                    long pixels = (long)x*y;
+                    if (pixels > 0 && pixels <= (long)w*h*3 && count > 1) {
+                        batch = (int)Math.min(6, (3L*1024*1024)/pixels);
+                        if (batch >= 2) fps = constantFps;
+                    }
+                } catch (RuntimeException badMetadata) { fps = 0; }
+            }
         } catch (IOException | RuntimeException error) {
             close();
             throw error;
@@ -32,10 +50,35 @@ final class VideoReader {
         canvas = new Canvas(scaled);
     }
 
-    public void transfer(long us, ByteBuffer out) throws IOException {
-        Bitmap frame = null;
+    private void clearBatch() {
+        if (pictures != null) {
+            for (Bitmap b : pictures) if (b != null) b.recycle();
+            pictures = null;
+        }
+    }
+
+    private Bitmap indexed(long us) {
+        if (fps <= 0) return null;
+        int index = (int)Math.min(count - 1, Math.round(us * fps / 1000000.0));
         try {
-            frame = video.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, width, height);
+            if (pictures == null || index < first || index >= first + pictures.size()) {
+                clearBatch();
+                first = index;
+                pictures = video.getFramesAtIndex(index, Math.min(count-index, batch));
+            }
+            return pictures.get(index-first);
+        } catch (RuntimeException unsupported) {
+            clearBatch();
+            fps = 0;
+            return null;
+        }
+    }
+
+    public void transfer(long us, ByteBuffer out) throws IOException {
+        Bitmap frame = indexed(us);
+        boolean borrowed = frame != null;
+        try {
+            if (!borrowed) frame = video.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, width, height);
             if (frame == null) frame = video.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST);
             if (frame == null) throw new IOException("Missing picture");
             if (frame.getWidth() == width && frame.getHeight() == height &&
@@ -47,11 +90,12 @@ final class VideoReader {
             canvas.drawBitmap(frame, null, new Rect(0,0,width,height), filter);
             scaled.copyPixelsToBuffer(out);
         } finally {
-            if (frame != null) frame.recycle();
+            if (!borrowed && frame != null) frame.recycle();
         }
     }
 
     public void close() throws IOException {
+        clearBatch();
         if (scaled != null) scaled.recycle();
         if (video != null) video.release();
     }

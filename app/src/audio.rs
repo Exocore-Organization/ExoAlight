@@ -2,7 +2,7 @@
 //! refers to its track by ID, just like a still image, but never paints a quad.
 mod extract;
 mod timing;
-pub(crate) use extract::extract;
+pub(crate) use extract::{extract, soundtrack};
 pub(crate) use timing::{source_elapsed, SourceClock};
 mod playback;
 pub(crate) mod render;
@@ -46,6 +46,32 @@ pub fn bytes(source: &str) -> Result<Vec<u8>, String> {
         return Err("Audio must contain 1 byte to 20 MiB".into());
     }
     Ok(bytes)
+}
+
+pub(crate) fn check_upload(file: std::fs::File, mime: &str) -> Result<(), String> {
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let reader = symphonia::default::get_probe()
+        .format(
+            &Hint::new(),
+            stream,
+            &Default::default(),
+            &Default::default(),
+        )
+        .map_err(|_| "Cannot identify audio. Use an AAC M4A or MP3 file.")?
+        .format;
+    let codec = if mime == "audio/mpeg" {
+        CODEC_TYPE_MP3
+    } else {
+        CODEC_TYPE_AAC
+    };
+    if !reader
+        .tracks()
+        .iter()
+        .any(|t| t.codec_params.codec == codec)
+    {
+        return Err("Audio codec does not match the uploaded media type".into());
+    }
+    Ok(())
 }
 
 struct Pcm {
@@ -302,6 +328,7 @@ pub fn advance_in(p: &mut Project, id: &str, sec: f32) {
         if !p.media.iter().any(|m| {
             m.id == c.media_id
                 && (m.kind == MediaKind::Audio
+                    || m.uri.starts_with("data:image/gif;")
                     || m.kind == MediaKind::Video && !m.uri.starts_with("data:image/"))
         }) {
             return;

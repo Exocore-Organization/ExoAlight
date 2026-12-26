@@ -24,11 +24,40 @@ pub(crate) fn preview_png(project: Project) -> Result<Vec<u8>, String> {
     Ok(bytes.into_inner())
 }
 
+/// Compare the same composition twice using one private renderer. No project
+/// writes, no selection changes and no second copy of the source media.
+pub(crate) fn compare_layer_fx(project: Project, id: &str) -> Result<(Vec<u8>, usize), String> {
+    let mut renderer = Renderer::new(project)?;
+    renderer.state.seek(renderer.state.playhead_sec);
+    let actual = renderer.render()?;
+    let layer = crate::state::find_layer_mut(&mut renderer.state.layers, id)
+        .ok_or("Unknown comparison layer")?;
+    let changed = if layer.effects.iter().any(|e| e.enabled) {
+        layer.effects.clear();
+        // A new destination image must be painted even for identical meshes.
+        renderer.previous = None;
+        let bypass = renderer.render()?;
+        actual
+            .pixels()
+            .zip(bypass.pixels())
+            .filter(|(a, b)| a != b)
+            .count()
+    } else {
+        0
+    };
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    actual
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok((bytes.into_inner(), changed))
+}
+
 struct Renderer {
     ctx: egui::Context,
     state: EditorState,
     textures: exoalight_raster::Textures,
     videos: crate::media::Videos,
+    previous: Option<([u8; 4], Vec<egui::ClippedPrimitive>)>,
 }
 
 impl Renderer {
@@ -43,7 +72,7 @@ impl Renderer {
         theme::install_fonts(&ctx);
         let mut state = EditorState::new(project, None);
         app::load_project_images(&ctx, &mut state, 8192);
-        inspector::load_fill_previews(&ctx, &mut state);
+        inspector::load_fills(&ctx, &mut state, 8192);
         let mut all = Vec::new();
         crate::state::collect_layers(&state.layers, &mut all);
         if let Some(layer) = all.into_iter().find(|l| {
@@ -58,11 +87,13 @@ impl Renderer {
             state,
             textures: Default::default(),
             videos: Default::default(),
+            previous: None,
         })
     }
 
     fn render(&mut self) -> Result<image::RgbaImage, String> {
         let mut image = image::RgbaImage::new(self.state.project.width, self.state.project.height);
+        self.previous = None;
         self.render_into(&mut image)?;
         Ok(image)
     }
@@ -110,7 +141,37 @@ impl Renderer {
             .ctx
             .tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
         let bg = crate::state::background(&state.project).unwrap_or([0; 4]);
-        exoalight_raster::compose(image, bg, &meshes, &self.textures)?;
+        // The frame writers reuse their pixel buffer. A held title or still
+        // only needs rasterizing again if the geometry, clip or texture changed.
+        use egui::epaint::Primitive;
+        let held = out.textures_delta.set.is_empty()
+            && out.textures_delta.free.is_empty()
+            && self.previous.as_ref().is_some_and(|(color, old)| {
+                *color == bg
+                    && old.len() == meshes.len()
+                    && old.iter().zip(&meshes).all(|(a, b)| {
+                        a.clip_rect == b.clip_rect
+                            && matches!((&a.primitive,&b.primitive),
+                        (Primitive::Mesh(x),Primitive::Mesh(y)) if x == y)
+                    })
+            });
+        if !held {
+            exoalight_raster::compose(image, bg, &meshes, &self.textures)?;
+            self.previous = if out.textures_delta.free.is_empty()
+                && meshes
+                    .iter()
+                    .map(|m| match &m.primitive {
+                        Primitive::Mesh(mesh) => mesh.vertices.len() + mesh.indices.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    <= 250_000
+            {
+                Some((bg, meshes))
+            } else {
+                None
+            };
+        }
         for id in &out.textures_delta.free {
             self.textures.remove(id);
         }

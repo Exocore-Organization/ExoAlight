@@ -1,4 +1,5 @@
 //! MCP operations that use the same selection, timeline, effects and export logic as the UI.
+mod shots;
 use super::*;
 use crate::inspector::effect_browser as browser;
 use crate::state::{EditorState, Layer, LayerAlignment};
@@ -55,7 +56,7 @@ pub(super) fn embedded_only(p: &Project) -> Result<(), String> {
     Ok(())
 }
 
-fn editor(p: Project) -> Result<EditorState, String> {
+pub(super) fn editor(p: Project) -> Result<EditorState, String> {
     let s = EditorState::new(p, None);
     if let Some(error) = &s.status {
         return Err(error.clone());
@@ -63,7 +64,7 @@ fn editor(p: Project) -> Result<EditorState, String> {
     Ok(s)
 }
 
-fn save(mut s: EditorState) -> Result<(), String> {
+pub(super) fn save(mut s: EditorState) -> Result<(), String> {
     let duration = s.project.duration_frames;
     let unchanged = (s.duration_sec - duration as f32 / s.fps()).abs() < 0.0001;
     s.set_group_path(vec![]);
@@ -114,6 +115,53 @@ fn project_settings(a: &Value) -> Result<Value, String> {
     Ok(summary(&p))
 }
 
+// Check the saved layer structure, not the rendered pixels. A still image
+// may be intentional, so this only adds guidance and never rejects media.
+fn image_only_design(project: &Project) -> bool {
+    fn scan(rows: &[Value], found: &mut bool) -> bool {
+        for row in rows {
+            if row["visible"] == false {
+                continue;
+            }
+            match row["kind"].as_str() {
+                Some("camera" | "null") => continue,
+                Some("group") => {
+                    if let Some(children) = row["children"].as_array() {
+                        if !scan(children, found) {
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+                Some("media") => {
+                    let source = row["source"].as_str().unwrap_or_default();
+                    if source.starts_with("data:audio/") {
+                        continue;
+                    }
+                    if !source.starts_with("data:image/") {
+                        return false;
+                    }
+                }
+                Some("shape")
+                    if row["fill_mode"] == "media"
+                        && row["fill_media_source"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with("data:image/")) => {}
+                _ => return false,
+            }
+            *found = true;
+        }
+        true
+    }
+    let mut found = false;
+    project
+        .metadata
+        .get(LAYERS_KEY)
+        .and_then(Value::as_array)
+        .is_some_and(|layers| scan(layers, &mut found))
+        && found
+}
+
 fn preview(a: &Value, image: bool) -> Result<Value, String> {
     let mut p = active_project()?;
     if a["project_id"].as_str().is_some_and(|id| id != p.id) {
@@ -142,8 +190,18 @@ fn preview(a: &Value, image: bool) -> Result<Value, String> {
     let mut result = json!({"frame":frame,"width":p.width,"height":p.height});
     if image {
         result["project_id"] = json!(p.id);
+        if image_only_design(&p) {
+            result["editing_hint"] = json!("Only image-based artwork found. For editable motion design read skill_read, separate the layout into native layers, use real text, animate and verify effects. Retain intentional source assets.");
+        }
     }
-    let bytes = crate::export::preview_png(p)?;
+    let bytes = if let Some(id) = a["compare_layer_id"].as_str() {
+        let (bytes, changed) = crate::export::compare_layer_fx(p, id)?;
+        result["effect_check"] = json!({"layer_id":id,"changed_pixels":changed,
+            "hint": if changed==0 {"No pixel change. Check the active interval, occlusion, keyframes and preview support."} else {"Inspect the image and the settled frame for readability."}});
+        bytes
+    } else {
+        crate::export::preview_png(p)?
+    };
     if image {
         result["image"] = json!({"type":"image","mimeType":"image/png"});
         result["image"]["data"] = Value::String(STANDARD.encode(bytes));
@@ -184,19 +242,20 @@ fn home(a: &Value) -> Result<Value, String> {
 pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     let p = match name {
         "project_list" => return list_projects(),
-        "export_status" => return exports::status(a["id"].as_str().unwrap()),
-        "project_export" => {
-            let mut p = active_project()?;
-            let format = a["format"].as_str().unwrap();
-            if let Some(width) = a["width"].as_u64().filter(|_| format != "zip") {
-                let h = (u64::from(p.height) * width).div_ceil(u64::from(p.width.max(1)));
-                if h > 8192 {
-                    return Err("The scaled output exceeds 8192 pixels".into());
-                }
-                p.height = h.max(1) as u32;
-                p.width = width as u32;
-            }
-            return exports::submit(p, format);
+        "template_list" => {
+            return Ok(
+                json!({"templates":[{"id":"magnetic-illit","title":"Magnetic • ILLIT","bytes":crate::templates::MAGNETIC.len()}]}),
+            )
+        }
+        "template_download" => {
+            return Ok(
+                json!({"id":"magnetic-illit","filename":"magnetic-illit.zip","mime_type":"application/zip","base64":STANDARD.encode(crate::templates::MAGNETIC)}),
+            )
+        }
+        "template_open" => {
+            let project = crate::templates::magnetic()?;
+            embedded_only(&project)?;
+            import_project(editor(project)?.project)?
         }
         "project_archive_import" => {
             let url = a["data_url"].as_str().unwrap();
@@ -253,6 +312,12 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
 
 fn edit(name: &str, a: &Value) -> Result<Value, String> {
     let mut s = editor(active_project()?)?;
+    if a["project_id"]
+        .as_str()
+        .is_some_and(|id| id != s.project.id)
+    {
+        return Err("Active project changed. Refresh editor_get.".into());
+    }
     let id = a["layer_id"].as_str().unwrap_or("");
     if a.get("layer_id").is_some() && a.get("layer_ids").is_some() {
         return Err("choose layer_id or layer_ids".into());
@@ -265,11 +330,37 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
     }
     let index = a["index"].as_u64().unwrap_or(0) as usize;
     let result = match name {
+        "scene_cut" => shots::cut(&mut s, a)?,
+        "timeline_review" => return Ok(shots::review(&s, true)),
         "editor_get" => {
             let audio_tracks=s.project.tracks.iter().filter(|t|t.kind==exoalight_shared::project::TrackKind::Audio)
                 .map(|t|json!({"layer_id":t.id,"name":t.name,"muted":t.muted,"hidden":t.hidden,"clips":t.clips})).collect::<Vec<_>>();
             return Ok(
-                json!({"project":summary(&s.project),"layers":tree(&s.layers),"audio_tracks":audio_tracks,"fonts":crate::fonts::names(&s.project),"markers_sec":s.markers,"camera":camera(&s),"presets":s.layer_presets.iter().map(|p|&p.name).collect::<Vec<_>>(),"ui":view::status()}),
+                json!({"project":summary(&s.project),"editing_review":shots::review(&s,false),"layers":tree(&s.layers),"audio_tracks":audio_tracks,"fonts":crate::fonts::names(&s.project),"markers_sec":s.markers,"camera":camera(&s),"presets":s.layer_presets.iter().map(|p|&p.name).collect::<Vec<_>>(),"ui":view::status()}),
+            );
+        }
+        "layer_select" => {
+            return Ok(view::send(
+                json!({"page":"editor","layer_ids":s.selected_ids}),
+                Some(&s.project.id),
+            ));
+        }
+        "layer_locate" => {
+            let layer = s.selected().ok_or("Layer missing")?;
+            let index = s
+                .active_layers()
+                .iter()
+                .position(|l| l.id == id)
+                .ok_or("Layer missing")?;
+            let start = s.frame(layer.start_sec);
+            let end = s.frame(layer.end_sec);
+            let frame = s.frame(s.playhead_sec);
+            let mut pose = layer.clone();
+            pose.sample_transform(s.playhead_sec);
+            return Ok(
+                json!({"layer_id":id,"name":layer.name,"group_path":s.group_path,"index":index,
+                "start_frame":start,"end_frame":end,"frame":frame,"in_range":(start..end).contains(&frame),
+                "visible":layer.visible,"position":pose.position,"scale":pose.scale,"rotation":pose.rotation,"z":pose.z}),
             );
         }
         "editor_view" => {
@@ -358,6 +449,62 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
             s.apply_layer_preset(index);
             json!({"layer_ids":s.selected_ids})
         }
+        "layer_copy" | "layer_cut" => {
+            if name == "layer_copy" {
+                s.duplicate_selected_layers();
+            }
+            if let Some(frame) = a["frame"].as_i64() {
+                let ids: std::collections::HashSet<_> = s.selected_ids.iter().cloned().collect();
+                let start = s
+                    .active_layers()
+                    .iter()
+                    .filter(|l| ids.contains(&l.id))
+                    .map(|l| s.frame(l.start_sec))
+                    .min()
+                    .ok_or("No layers selected")?;
+                let delta = (frame - start) as f32 / s.fps();
+                let mut end = 0.0_f32;
+                for layer in s
+                    .active_layers_mut()
+                    .iter_mut()
+                    .filter(|l| ids.contains(&l.id))
+                {
+                    layer.shift_time(delta);
+                    end = end.max(layer.end_sec);
+                }
+                let start = frame as f32 / s.fps();
+                let mut ancestors = &mut s.layers;
+                for group_id in &s.group_path {
+                    let group = ancestors
+                        .iter_mut()
+                        .find(|l| &l.id == group_id)
+                        .ok_or("Group missing")?;
+                    group.start_sec = group.start_sec.min(start);
+                    group.end_sec = group.end_sec.max(end);
+                    ancestors = &mut group.children;
+                }
+                s.duration_sec = s.duration_sec.max(end);
+            }
+            json!({"layer_ids":s.selected_ids,"group_path":s.group_path})
+        }
+        "layer_trim" => {
+            let action = a["action"].as_str().unwrap();
+            s.align_to_frame(
+                action.ends_with("start"),
+                action.starts_with("move"),
+                a["frame"].as_i64().unwrap(),
+            );
+            if let Some(error) = s.status.take() {
+                return Err(error);
+            }
+            let layer = s.selected().ok_or("Layer missing")?;
+            json!({"layer_id":id, "start_frame":s.frame(layer.start_sec),"end_frame":s.frame(layer.end_sec)})
+        }
+        "layer_delete_many" => {
+            let result = json!({"deleted_ids":s.selected_ids,"project_id":s.project.id});
+            s.delete_selected_layers();
+            result
+        }
         "layer_delete" => {
             let result = json!({"deleted":s.selected(),"project_id":s.project.id});
             s.delete_selected_layers();
@@ -408,14 +555,17 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
             let font = crate::fonts::add(&mut s, a["name"].as_str().unwrap(), bytes, id)?;
             json!({"layer_id":id,"font":font})
         }
-        "audio_extract" => json!({"layer_id":crate::audio::extract(&mut s)?}),
+        "audio_extract" => {
+            let audio = crate::audio::extract(&mut s)?;
+            transfer::assets::receipt(&s.project, &audio)?
+        }
         "audio_add" => {
             let frame = a["frame"]
                 .as_u64()
                 .unwrap_or_else(|| (s.playhead_sec * s.fps()).round() as u64);
             let data = crate::audio::bytes(a["data_url"].as_str().unwrap())?;
             let layer_id = crate::audio::insert(&mut s, a["name"].as_str().unwrap(), data, frame)?;
-            json!({"layer_id":layer_id})
+            transfer::assets::receipt(&s.project, &layer_id)?
         }
         "image_add" | "video_add" => {
             let url = a["data_url"].as_str().ok_or("missing data URL")?;
@@ -427,10 +577,29 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
             let asset =
                 crate::media::Asset::from_url(a["name"].as_str().ok_or("missing name")?, url)?;
             let id = asset.insert(&eframe::egui::Context::default(), &mut s)?;
-            json!({"layer_id":id})
+            transfer::assets::receipt(&s.project, &id)?
         }
-        "timeline_markers" => {
-            let mut frames: Vec<u64> = parse(&a["frames"])?;
+        "timeline_markers" | "marker_add" | "marker_remove" => {
+            let mut frames: Vec<u64> = if name == "timeline_markers" {
+                parse(&a["frames"])?
+            } else {
+                let at = a["frame"]
+                    .as_u64()
+                    .unwrap_or_else(|| s.frame(s.playhead_sec) as u64);
+                if at > s.project.duration_frames {
+                    return Err("marker outside project".into());
+                }
+                let mut frames: Vec<_> = s
+                    .markers
+                    .iter()
+                    .map(|&t| s.frame(t) as u64)
+                    .filter(|&f| f != at)
+                    .collect();
+                if name == "marker_add" {
+                    frames.push(at)
+                }
+                frames
+            };
             frames.sort_unstable();
             if frames
                 .last()
@@ -507,12 +676,27 @@ fn effect_info(s: &EditorState, a: &Value, name: &str) -> Result<Value, String> 
         );
     }
     let catalog = s.effect_catalog.as_ref().ok_or("catalog unavailable")?;
-    let rows:Vec<_>=catalog.search(a["query"].as_str().unwrap_or(""))
-        .into_iter().filter(|d|a["category"].as_str().is_none_or(|cat|d.category==cat || d.also_in.iter().any(|x|x==cat)))
-        .filter(|d|a["favorites_only"]!=true||browser::favorite(s,&d.key,None))
-        .map(|d|json!({"key":d.key,"name":d.name,"category":d.category,"preview_supported":supported(&d.key),"favorite":browser::favorite(s,&d.key,None)})).collect();
+    let matches: Vec<_> = catalog
+        .search(a["query"].as_str().unwrap_or(""))
+        .into_iter()
+        .filter(|d| {
+            a["category"]
+                .as_str()
+                .is_none_or(|cat| d.category == cat || d.also_in.iter().any(|x| x == cat))
+        })
+        .filter(|d| a["favorites_only"] != true || browser::favorite(s, &d.key, None))
+        .filter(|d| {
+            a["preview_supported"]
+                .as_bool()
+                .is_none_or(|wanted| wanted == supported(&d.key))
+        })
+        .collect();
+    let offset = a["offset"].as_u64().unwrap_or(0).min(matches.len() as u64) as usize;
+    let limit = a["limit"].as_u64().unwrap_or(matches.len() as u64) as usize;
+    let rows: Vec<_> = matches.iter().skip(offset).take(limit)
+        .map(|d|json!({"key":d.key,"name":d.name,"description":d.description,"category":d.category,"preview_supported":supported(&d.key),"favorite":browser::favorite(s,&d.key,None)})).collect();
     Ok(
-        json!({"count":rows.len(),"categories":exoalight_shared::effects::CATEGORIES,"effects":rows}),
+        json!({"count":matches.len(),"offset":offset,"returned":rows.len(),"categories":exoalight_shared::effects::CATEGORIES,"effects":rows}),
     )
 }
 

@@ -34,24 +34,27 @@ launching to change the port.
 ### Temporary remote access
 
 Open the project you want to share, then choose **MCP → Start temporary
-tunnel**. Use **Test remote** after the URL appears. Copy the HTTPS endpoint
-and put the session token in your trusted client's secret store as a Bearer
-credential. The request header is `Authorization: Bearer <token>`.
-Keep it out of conversation messages, screenshots and query strings.
-Clients need support for JSON responses to HTTP POST requests and custom
-authorization headers. This connection does not provide an OAuth login or SSE.
+tunnel**. Use **Test remote** after the URL appears. Choose **Copy URL** and paste the entire private link into the MCP client.
+No extra header or token field is required. The link includes a private path.
+Keep both the URL and docs link out of messages, screenshots, browser history
+and logs. **Stop tunnel** revokes both links.
 
-Anyone with those details can see previews and edit the active project.
-Use `tools/list` for the remote subset. The local library, imports, disk exports
-and file APIs remain on the device. Stop sharing before opening another
-project. The tunnel is off by default. **Start a new tunnel each launch**
+Anyone with the link can list and open saved projects, edit or delete
+layers, upload media and fonts, and download temporary previews or project
+ZIPs with embedded assets. Use `tools/list` for the remote subset. Use `project_manage` to move projects to Trash or restore them.
+Permanent deletion over a tunnel is disabled by default. The owner can enable
+it in the MCP panel for trusted clients. This setting persists across launches.
+Filesystem APIs remain local. The tunnel is off by default. **Start a new tunnel each launch**
 creates fresh connection details at startup. **Stop tunnel** ends this
 session. Uncheck automatic startup to prevent future sessions.
 
-Android uses a foreground service while the app is open and notifications
-are enabled. The notification can stop background keep-alive and the tunnel.
-Keep the app in the task switcher during editing. Closing the task, losing
-network connectivity or Android stopping the process can end a session.
+On Android, allow notifications to keep the MCP service running when you
+switch apps or swipe away the editor. Tap the notification to return to the
+latest saved project, including background edits. A running tunnel keeps its
+existing private URL across that return. Choose **Force close** in
+the notification to close the editor and end local and remote MCP access.
+Without notification permission the service only stays bound to the editor.
+Android can stop the process and network outages can disconnect the tunnel.
 
 [Packaging details](../docs/cloudflared.md) cover the bundled helper.
 

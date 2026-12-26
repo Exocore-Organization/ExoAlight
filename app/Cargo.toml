@@ -11,6 +11,7 @@ name = "exoalight"
 path = "src/main.rs"
 
 [dev-dependencies]
+pollster = "1.0.3"
 gif = { version = "0.14.2", default-features = false, features = ["std","raii_no_panic"] }
 
 [dependencies]
@@ -20,7 +21,7 @@ exoalight-shared = { path = "../shared" }
 exoalight-raster = { path = "../raster" }
 sha2 = "0.10.9"
 base64 = "0.23.1"
-image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp", "gif"] }
 serde.workspace = true
 serde_json.workspace = true
 ttf-parser = "0.25.1"
@@ -38,6 +39,8 @@ rustix = { version = "1", features = ["fs"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# Without this feature egui-winit only copies into a private in-app buffer.
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard"] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland", "file-handle-inner"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -13,6 +13,8 @@ pub fn stacked(size: Vec2) -> bool {
 
 pub fn back(state: &mut EditorState) {
     match state.tab {
+        InspectorTab::EditShape if state.shape_curve_open => state.shape_curve_open = false,
+        InspectorTab::Effects if state.expanded_effect.is_some() => state.expanded_effect = None,
         InspectorTab::ColorFill if state.color_curve_open => state.color_curve_open = false,
         InspectorTab::Blending if state.blending_curve_open => state.blending_curve_open = false,
         InspectorTab::Transform if state.transform_curve_open => state.transform_curve_open = false,
@@ -33,6 +35,28 @@ pub fn back(state: &mut EditorState) {
     }
 }
 
+/// Returns true only at the root of a project, where leaving must wait for save.
+pub fn navigate_back(state: &mut EditorState) -> bool {
+    if state.is_multi() {
+        if state.ms_align_open {
+            state.ms_align_open = false;
+        } else {
+            state.multi_select_mode = false;
+            state.select_layer(None);
+        }
+    } else if state.inspector_open {
+        back(state);
+    } else if !state.group_path.is_empty() {
+        let mut path = state.group_path.clone();
+        path.pop();
+        state.set_group_path(path);
+        state.select_layer(None);
+    } else {
+        return true;
+    }
+    false
+}
+
 // The phone captures use 720 × 1430 app pixels after system bars. Keep
 // the preview and transport stationary as the bottom tray opens.
 fn layout(area: Rect, state: &EditorState) -> (Rect, Rect, Rect) {
@@ -50,13 +74,13 @@ fn layout(area: Rect, state: &EditorState) -> (Rect, Rect, Rect) {
     let desired = if add {
         0.373
     } else if compact {
-        0.32
+        0.365
     } else {
         0.296
     };
     let panel = if dock {
         (h * desired)
-            .clamp(min_tools, if add { 320. } else { 286. })
+            .clamp(min_tools, if add || compact { 320. } else { 286. })
             .min(h * 0.48)
     } else {
         0.
@@ -132,7 +156,20 @@ pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState, videos: &mut crate:
         inspector::draw(ui, state);
         return;
     }
-    let (mut stage, mut tracks, tools) = layout(area, state);
+    let (mut stage, mut tracks, mut tools) = layout(area, state);
+    let adding = dock && state.tab == InspectorTab::Add;
+    let reveal = ui.ctx().animate_bool_with_time_and_easing(
+        ui.make_persistent_id("add-reveal"),
+        adding,
+        0.16,
+        egui::emath::easing::cubic_out,
+    );
+    if adding {
+        // Move the hit targets with the sheet and keep its final grid spacing.
+        let offset = (1. - reveal) * 28.;
+        tools = tools.translate(Vec2::Y * offset);
+        tracks.max.y = tools.top();
+    }
     // Give the held track room above and below without closing its inspector.
     let expanding = dock && state.timeline_reorder_drag.is_some();
     if expanding {
@@ -153,6 +190,9 @@ pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState, videos: &mut crate:
         |id, rect: Rect, state: &mut EditorState, draw: fn(&mut egui::Ui, &mut EditorState)| {
             ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(rect), |ui| {
                 ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                if id == "tools" && adding {
+                    ui.set_opacity(0.6 + reveal * 0.4);
+                }
                 draw(ui, state);
             });
         };
@@ -160,6 +200,12 @@ pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState, videos: &mut crate:
     videos.update(&ctx, state);
     section("preview", stage, state, viewport::draw);
     if dock && !expanding {
+        if state.tab == InspectorTab::Transform {
+            let aspect = state.project.width as f32 / state.project.height.max(1) as f32;
+            let size =
+                viewport::fit_stage(stage, aspect, 0.).size() * (state.zoom_pct as f32 / 100.);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("transform-stage-size"), size));
+        }
         section("tools", tools, state, inspector::draw);
     }
     if dismiss {
@@ -196,9 +242,9 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     for (i, (icon, tip, enabled)) in [
         (Icon::Undo, "Undo", !state.undo_stack.is_empty()),
         (Icon::Redo, "Redo", !state.redo_stack.is_empty()),
-        (Icon::Start, "Start", true),
+        (Icon::Start, "Previous marker or start", true),
         (play, "Play / Pause", true),
-        (Icon::End, "End", true),
+        (Icon::End, "Next marker or end", true),
         (Icon::Duplicate, "Layer menu", true),
     ]
     .into_iter()
@@ -228,9 +274,9 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
             match i {
                 0 => state.undo(),
                 1 => state.redo(),
-                2 => state.seek(0.),
+                2 => state.jump_marker(false),
                 3 => state.playing = !state.playing,
-                4 => state.seek(state.duration_sec),
+                4 => state.jump_marker(true),
                 _ => {}
             }
         }
@@ -258,9 +304,9 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     let dismiss_ruler = state.tab == InspectorTab::LayerActions
         && scrub.clicked()
         && can_dismiss_panel(ui, state)
-        && scrub
-            .interact_pointer_pos()
-            .is_some_and(|pos| pos.y > ruler.top() + tick_height && !badge.contains(pos));
+        && scrub.interact_pointer_pos().is_some_and(|pos| {
+            pos.y > ruler.top() + tick_height && !badge.expand2(Vec2::new(2., 6.)).contains(pos)
+        });
     timeline::scrub_ruler(ui, state, &scrub, badge, pixels_per_sec, dismiss_ruler);
     let bottom = panel.bottom() - if state.is_multi() { 44. } else { 0. };
     let mut body = Rect::from_min_max(ruler.left_bottom(), Pos2::new(panel.right(), bottom));

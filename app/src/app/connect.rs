@@ -1,6 +1,10 @@
 //! One connection panel shared by the project library and editor.
 use super::*;
-use crate::server::tunnel::{self as helper, Tunnel};
+#[cfg(target_os = "android")]
+use crate::android::background::ServiceTunnel as Tunnel;
+use crate::server::tunnel as helper;
+#[cfg(not(target_os = "android"))]
+use crate::server::tunnel::Tunnel;
 use semver::Version;
 use serde_json::{json, Value};
 use std::{
@@ -31,7 +35,7 @@ fn latest(body: &str) -> Response<Option<Version>> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn https(url: &str, token: Option<&str>) -> Response<String> {
+fn https(url: &str, ping: bool) -> Response<String> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new("curl");
     cmd.args([
@@ -47,10 +51,8 @@ fn https(url: &str, token: Option<&str>) -> Response<String> {
         "--user-agent",
         concat!("ExoAlight/", env!("CARGO_PKG_VERSION")),
     ]);
-    if token.is_some() {
+    if ping {
         cmd.args([
-            "-H",
-            "@-",
             "-H",
             "Content-Type: application/json",
             "--data",
@@ -58,15 +60,14 @@ fn https(url: &str, token: Option<&str>) -> Response<String> {
         ]);
     }
     let mut child = cmd
-        .arg(url)
+        .args(["--config", "-"])
         .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| "Install curl to check HTTPS connections.")?;
-    if let Some(key) = token {
-        // The key must not appear in process arguments.
-        let _ = writeln!(child.stdin.take().unwrap(), "Authorization: Bearer {key}");
-    }
+    // Cloudflare host names are validated and the private path is hex.
+    // Never expose the link in process arguments.
+    writeln!(child.stdin.take().unwrap(), "url = \"{url}\"").map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err("Connection failed. Check your network and try again.".into());
@@ -79,7 +80,7 @@ fn update() -> Response<Option<Version>> {
     #[cfg(not(target_os = "android"))]
     let body = https(
         "https://api.github.com/repos/Exocore-Organization/ExoAlight/releases/latest",
-        None,
+        false,
     )?;
     latest(&body)
 }
@@ -99,12 +100,12 @@ fn ping_local(port: u16) -> Response<String> {
     };
     attempt().map_err(|e| format!("Local MCP unavailable. {e}"))
 }
-fn test(port: u16, remote: Option<(String, String)>) -> Response<String> {
-    let (label, body) = if let Some((url, key)) = remote {
+fn test(port: u16, remote: Option<String>) -> Response<String> {
+    let (label, body) = if let Some(url) = remote {
         #[cfg(target_os = "android")]
-        let body = crate::android::check_tunnel(&url, &key)?;
+        let body = crate::android::check_tunnel(&url)?;
         #[cfg(not(target_os = "android"))]
-        let body = https(&url, Some(&key))?;
+        let body = https(&url, true)?;
         ("Remote", body)
     } else {
         ("Local", ping_local(port)?)
@@ -198,21 +199,24 @@ pub(super) struct Panel {
     testing: Option<(bool, Receiver<Response<String>>)>,
     installing: Option<Receiver<Response<()>>>,
     has_helper: bool,
+    allow_permanent: bool,
     notes: [Option<Response<String>>; 2],
     pub(super) update_status: String,
     available: Option<Version>,
 }
 impl Panel {
     pub(super) fn start(&mut self, ctx: &egui::Context, port: Option<u16>, owner: bool) {
-        self.port = port;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.port = port;
+        }
+        #[cfg(target_os = "android")]
+        let _ = port;
         self.owner = owner;
         self.check(ctx);
         if owner {
-            #[cfg(target_os = "android")]
-            if let Err(e) = crate::android::set_keep_alive(true) {
-                self.feedback(false, Err(e))
-            }
             self.auto = auto_path().is_file();
+            #[cfg(not(target_os = "android"))]
             if self.auto {
                 self.connect(ctx)
             }
@@ -315,9 +319,6 @@ impl Panel {
         if !self.has_helper {
             return;
         }
-        // A Stop notification may have arrived while no tunnel was running.
-        #[cfg(target_os = "android")]
-        let _ = crate::android::take_tunnel_stop();
         match Tunnel::start(ctx.clone(), port) {
             Ok(t) => self.tunnel = Some(t),
             Err(e) => self.feedback(true, Err(e)),
@@ -325,6 +326,7 @@ impl Panel {
     }
     pub(super) fn open_panel(&mut self) {
         self.has_helper = helper::binary().is_some();
+        self.allow_permanent = helper::permanent_permission().is_file();
         self.open = true;
     }
 
@@ -395,13 +397,16 @@ impl Panel {
                 ui.set_width(ui.available_width());
                 ui.add(
                     egui::Label::new(
-                        RichText::new(&url)
-                            .font(theme::font_mono(if ui.available_width() < 200. {
-                                10.
-                            } else {
-                                12.
-                            }))
-                            .color(p.text),
+                        RichText::new(
+                            url.split_once("/s/")
+                                .map_or_else(|| url.clone(), |(host, _)| format!("{host}/…/mcp")),
+                        )
+                        .font(theme::font_mono(if ui.available_width() < 200. {
+                            10.
+                        } else {
+                            12.
+                        }))
+                        .color(p.text),
                     )
                     .wrap(),
                 );
@@ -435,14 +440,8 @@ impl Panel {
             if action(ui, "Copy URL", true) {
                 self.copy(&ctx, url.clone(), remote, "URL")
             }
-            if remote {
-                if action(ui, if compact { "Token" } else { "Copy token" }, false) {
-                    if let Some(t) = &self.tunnel {
-                        self.copy(&ctx, t.token.clone(), true, "Token")
-                    }
-                }
-            } else if action(ui, if compact { "Docs" } else { "Copy docs" }, false) {
-                self.copy(&ctx, format!("{url}/docs"), false, "Docs link")
+            if action(ui, if compact { "Docs" } else { "Copy docs" }, false) {
+                self.copy(&ctx, format!("{url}/docs"), remote, "Docs link")
             }
             let label = if pending {
                 "Testing…"
@@ -458,12 +457,8 @@ impl Panel {
                 .inner
             {
                 self.notes[remote as usize] = None;
-                let credentials = if remote {
-                    self.tunnel.as_ref().map(|t| (url, t.token.clone()))
-                } else {
-                    None
-                };
-                self.testing = Some((remote, worker(&ctx, move || test(port, credentials))));
+                let link = remote.then_some(url);
+                self.testing = Some((remote, worker(&ctx, move || test(port, link))));
             }
         });
     }
@@ -539,7 +534,7 @@ impl Panel {
         if self.tunnel.is_some() {
             if let Some(url) = url {
                 self.endpoint(ui, port, true, url);
-                hint(ui,"Use the token as a Bearer credential. Anyone with both details can edit the open project.");
+                hint(ui,"Copy the full private URL into your MCP client. Anyone with the link can edit, download and move projects to Trash.");
             } else {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -547,6 +542,11 @@ impl Panel {
                 });
             }
             if primary(ui, "Stop tunnel", true) {
+                #[cfg(target_os = "android")]
+                if let Err(e) = Tunnel::stop() {
+                    self.feedback(true, Err(e));
+                    return;
+                }
                 self.tunnel = None;
                 if self.testing.as_ref().is_some_and(|(remote, _)| *remote) {
                     self.testing = None;
@@ -554,7 +554,10 @@ impl Panel {
                 self.notes[1] = None;
             }
         } else if self.has_helper {
-            hint(ui,"Share the open project with a trusted AI client using a temporary URL and a private token.");
+            hint(
+                ui,
+                "Anyone with the private URL can edit, download and move projects to Trash.",
+            );
             if primary(ui, "Start temporary tunnel", false) {
                 self.connect(&ctx)
             }
@@ -568,6 +571,28 @@ impl Panel {
         }
         self.feedback_ui(ui, true);
         ui.separator();
+        if ui
+            .checkbox(
+                &mut self.allow_permanent,
+                "Allow permanent deletion over MCP tunnels",
+            )
+            .changed()
+        {
+            let path = helper::permanent_permission();
+            let result = if self.allow_permanent {
+                std::fs::create_dir_all(path.parent().unwrap())
+                    .and_then(|_| std::fs::File::create_new(&path).map(drop))
+            } else {
+                std::fs::remove_file(&path)
+            };
+            self.allow_permanent = path.is_file();
+            if let Err(e) = result {
+                self.feedback(true, Err(e.to_string()));
+            }
+        }
+        if self.allow_permanent {
+            hint(ui, "A trusted client can permanently erase trashed projects and their assets. This permission stays on across launches.");
+        }
         let can_change = self.has_helper || self.auto;
         let start = ui.add_enabled_ui(can_change, |ui| {
             let p = theme::palette();
@@ -707,6 +732,20 @@ impl Panel {
             self.has_helper = helper::binary().is_some();
             self.feedback(true, result.map(|_| "Cloudflared installed".to_owned()));
         }
+        #[cfg(target_os = "android")]
+        if self.owner {
+            if !crate::android::background::connected() {
+                self.port = None;
+                self.tunnel = None;
+            } else if self.port.is_none() {
+                self.port = crate::server::configured_port().ok();
+                match Tunnel::existing() {
+                    Ok(None) if self.auto => self.connect(ctx),
+                    Ok(existing) => self.tunnel = existing,
+                    Err(e) => self.feedback(true, Err(e)),
+                }
+            }
+        }
         if let Some(tunnel) = &mut self.tunnel {
             if let Err(e) = tunnel.poll() {
                 self.feedback(true, Err(e));
@@ -788,6 +827,36 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn desktop_copy_sends_only_the_requested_value_and_keeps_feedback_private() {
+        let mut panel = Panel::default();
+        let ctx = egui::Context::default();
+        for (label, text, remote) in [
+            ("URL", "http://127.0.0.1:20343/mcp", false),
+            ("Docs link", "http://127.0.0.1:20343/mcp/docs", false),
+            ("URL", "https://example.invalid/mcp", true),
+            (
+                "URL",
+                "https://test.trycloudflare.com/s/dummy-private-link/mcp",
+                true,
+            ),
+        ] {
+            let out = ctx.run_ui(Default::default(), |_| {
+                panel.copy(&ctx, text.to_owned(), remote, label);
+            });
+            assert_eq!(
+                out.platform_output.commands,
+                [egui::OutputCommand::CopyText(text.to_owned())]
+            );
+            assert_eq!(
+                panel.notes[remote as usize],
+                Some(Ok(format!("{label} copied")))
+            );
+            out.drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn panel_preserves_actions_in_narrow_layouts() {
         for (w, h, helper) in [
@@ -849,17 +918,17 @@ mod tests {
 
     #[test]
     fn only_newer_stable_releases_prompt() {
-        for tag in ["v0.2.9", "v0.3.0", "v0.4.0-rc.1"] {
+        for tag in ["v0.4.0", "v0.5.0", "v0.6.0-rc.1"] {
             assert_eq!(latest(&json!({"tag_name":tag}).to_string()).unwrap(), None)
         }
         assert_eq!(
             latest(r#"{"tag_name":"v0.10.0"}"#).unwrap().unwrap().minor,
             10
         );
-        assert!(latest(r#"{"tag_name":"v0.4.0","draft":true}"#)
+        assert!(latest(r#"{"tag_name":"v0.6.0","draft":true}"#)
             .unwrap()
             .is_none());
-        assert!(latest(r#"{"tag_name":"v0.4.0","prerelease":true}"#)
+        assert!(latest(r#"{"tag_name":"v0.6.0","prerelease":true}"#)
             .unwrap()
             .is_none());
         assert!(latest(r#"{"tag_name":"v1.0.0/other"}"#).is_err());

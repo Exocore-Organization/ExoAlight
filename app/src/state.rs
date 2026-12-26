@@ -581,7 +581,7 @@ fn find_layer<'a>(layers: &'a [Layer], id: &str) -> Option<&'a Layer> {
     None
 }
 
-fn find_layer_mut<'a>(layers: &'a mut [Layer], id: &str) -> Option<&'a mut Layer> {
+pub(crate) fn find_layer_mut<'a>(layers: &'a mut [Layer], id: &str) -> Option<&'a mut Layer> {
     for layer in layers {
         if layer.id == id {
             return Some(layer);
@@ -2520,6 +2520,20 @@ impl EditorState {
     pub(crate) fn has_marker_at_playhead(&self) -> bool {
         let frame = self.frame(self.playhead_sec);
         self.markers.iter().any(|&time| self.frame(time) == frame)
+    }
+
+    pub(crate) fn jump_marker(&mut self, forward: bool) {
+        let now = self.frame(self.playhead_sec);
+        let frames = self.markers.iter().map(|&t| self.frame(t));
+        let target = if forward {
+            frames
+                .filter(|&f| f > now)
+                .min()
+                .unwrap_or_else(|| self.frame(self.duration_sec))
+        } else {
+            frames.filter(|&f| f < now).max().unwrap_or(0)
+        };
+        self.seek_frame(target);
     }
 
     pub fn add_marker(&mut self) {

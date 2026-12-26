@@ -23,7 +23,9 @@ pub(crate) fn scrub_ruler(
     if s.timeline_drag_start.is_some() || s.holding_track() {
         return;
     }
-    let hit = r.interact_pointer_pos().is_some_and(|p| badge.contains(p));
+    let hit = r
+        .interact_pointer_pos()
+        .is_some_and(|p| badge.expand2(Vec2::new(2., 6.)).contains(p));
     // A tap on the timecode marks the current frame, even near its edges.
     // The ruler retains the pointer when a press turns into a scrub.
     if hit && r.clicked() {
@@ -366,9 +368,17 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
             Vec2::new(button_size, if mobile { 30.0 } else { 26.0 }),
         )
     };
-    if widgets::transport_button(ui, control_rect(0.0), Icon::Start, 15.0, false, "Start").clicked()
+    if widgets::transport_button(
+        ui,
+        control_rect(0.0),
+        Icon::Start,
+        15.0,
+        false,
+        "Previous marker or start",
+    )
+    .clicked()
     {
-        state.seek(0.0);
+        state.jump_marker(false);
     }
     if widgets::transport_button(
         ui,
@@ -386,8 +396,17 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     {
         state.playing = !state.playing;
     }
-    if widgets::transport_button(ui, control_rect(2.0), Icon::End, 15.0, false, "End").clicked() {
-        state.seek(state.duration_sec);
+    if widgets::transport_button(
+        ui,
+        control_rect(2.0),
+        Icon::End,
+        15.0,
+        false,
+        "Next marker or end",
+    )
+    .clicked()
+    {
+        state.jump_marker(true);
     }
     if widgets::transport_button(
         ui,
@@ -781,6 +800,13 @@ pub(crate) fn draw_layers(
             if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(resume)) {
                 area = area.vertical_scroll_offset(offset).animated(false);
             }
+        }
+        if !holding
+            && ui
+                .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("remote-reveal-top")))
+                .unwrap_or(false)
+        {
+            area = area.vertical_scroll_offset(0.).animated(false);
         }
         let key = ui.make_persistent_id("focus-track");
         let focus = state

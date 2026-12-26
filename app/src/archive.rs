@@ -46,7 +46,7 @@ fn message(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn asset_type(mime: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn asset_type(mime: &str) -> Option<(&'static str, &'static str)> {
     Some(match mime {
         "image/png" => ("images", "png"),
         "image/jpeg" | "image/jpg" => ("images", "jpg"),
@@ -64,7 +64,7 @@ fn asset_type(mime: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-fn data_url(s: &str) -> Option<(&str, &str)> {
+pub(crate) fn data_url(s: &str) -> Option<(&str, &str)> {
     let (mime, payload) = s.strip_prefix("data:")?.split_once(";base64,")?;
     asset_type(mime)?;
     Some((mime, payload))
@@ -486,8 +486,17 @@ pub(crate) fn xml(p: &Project) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn zip(p: &Project) -> Result<Vec<u8>, String> {
+    let mut bytes = Cursor::new(Vec::new());
+    write_zip(p, &mut bytes)?;
+    Ok(bytes.into_inner())
+}
+
+pub(crate) fn write_zip(
+    p: &Project,
+    writer: &mut (impl Write + std::io::Seek),
+) -> Result<u64, String> {
     let doc = package(p, true)?;
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut zip = ZipWriter::new(writer);
     let options = FileOptions::default().unix_permissions(0o600);
     zip.start_file(
         MANIFEST,
@@ -500,11 +509,15 @@ pub(crate) fn zip(p: &Project) -> Result<Vec<u8>, String> {
             .map_err(message)?;
         zip.write_all(&bytes).map_err(message)?;
     }
-    let bytes = zip.finish().map_err(message)?.into_inner();
-    if bytes.len() > DOCUMENT {
+    let size = zip
+        .finish()
+        .map_err(message)?
+        .stream_position()
+        .map_err(message)?;
+    if size > DOCUMENT as u64 {
         return Err(TOO_BIG.into());
     }
-    Ok(bytes)
+    Ok(size)
 }
 
 #[derive(Default)]

@@ -6,7 +6,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub(super) struct Client {
     next: Option<Instant>,
-    revision: String,
+    pub(super) revision: String,
     pub(super) sync: String,
     pub(super) document: String,
     pub(super) conflict: bool,
@@ -18,6 +18,15 @@ pub(super) struct Client {
     generation: u64,
     pub(super) reused_port: Option<u16>,
     worker: Option<Worker>,
+    saving: Option<std::thread::JoinHandle<Result<Option<String>, String>>>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(job) = self.saving.take() {
+            let _ = job.join();
+        }
+    }
 }
 
 struct Worker {
@@ -48,7 +57,53 @@ impl Worker {
 }
 
 impl Client {
+    pub(super) fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    // At most one snapshot can be on disk's critical path. Edits made while
+    // saving set dirty again and are included in the following snapshot.
+    pub(super) fn begin_save(
+        &mut self,
+        ctx: &egui::Context,
+        project: Project,
+    ) -> Result<(), String> {
+        let base = self.document.clone();
+        let ctx = ctx.clone();
+        self.saving = Some(
+            std::thread::Builder::new()
+                .name("exo-save".into())
+                .spawn(move || {
+                    let result = crate::server::save_session(&project, &base);
+                    ctx.request_repaint();
+                    result
+                })
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(())
+    }
+    pub(super) fn finish_save(&mut self, wait: bool) -> Result<(), String> {
+        if !wait && self.saving.as_ref().is_some_and(|j| !j.is_finished()) {
+            return Ok(());
+        }
+        let Some(job) = self.saving.take() else {
+            return Ok(());
+        };
+        match job.join().map_err(|_| "Project save worker stopped")?? {
+            Some(document) => {
+                self.document = document;
+                self.next = None;
+                Ok(())
+            }
+            None => {
+                self.conflict = true;
+                Err("Shared project changed".into())
+            }
+        }
+    }
+
     pub(super) fn save(&mut self, project: &Project) -> Result<(), String> {
+        self.finish_save(true)?;
         match crate::server::save_session(project, &self.document)? {
             Some(document) => {
                 self.document = document;
@@ -65,6 +120,7 @@ impl Client {
 impl MotionApp {
     fn view_busy(&self, ctx: &egui::Context) -> bool {
         self.remote.conflict
+            || self.remote.saving()
             || self.composition.editing()
             || ctx.input(|i| i.pointer.any_down())
             || ctx.egui_wants_keyboard_input()
@@ -98,6 +154,11 @@ impl MotionApp {
             }
         }
         let now = Instant::now();
+        #[cfg(target_os = "android")]
+        if !crate::android::background::connected() {
+            ctx.request_repaint_after(Duration::from_millis(750));
+            return;
+        }
         if self.remote.reused_port.is_none() {
             self.remote.window.get_or_insert_with(|| {
                 let window = std::sync::Arc::new(ctx.clone());
@@ -453,9 +514,23 @@ impl MotionApp {
             self.remote.document = document;
             if s.project != project {
                 self.project_name.clone_from(&project.title);
+                let added_above = project
+                    .metadata
+                    .get("exoalign.editor.layers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|layers| {
+                        layers.len() > s.layers.len()
+                            && layers
+                                .first()
+                                .is_some_and(|top| s.layers.iter().all(|l| top["id"] != l.id))
+                    });
                 s.apply_shared(project);
-                load_image_previews(ctx, s);
-                inspector::load_fill_previews(ctx, s);
+                if added_above && s.selected_layer.is_none() && s.group_path.is_empty() {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(egui::Id::unique("remote-reveal-top"), true)
+                    });
+                }
+                load_image_previews(ctx, s, self.low_quality_preview);
                 self.inspector_selection.clone_from(&s.selected_layer);
                 self.inspector_open = s.inspector_open;
                 self.projects_loaded = false;

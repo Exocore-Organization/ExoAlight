@@ -1,4 +1,5 @@
 //! NativeActivity runs the same editor. Keep SAF I/O off both UI threads.
+pub(crate) mod background;
 pub(crate) mod movie;
 use eframe::egui;
 use jni::objects::{GlobalRef, JObject, JString, JValue};
@@ -11,7 +12,21 @@ use std::sync::{mpsc, Arc, Mutex};
 fn android_main(activity: android_activity::AndroidApp) {
     if let Err(error) = crate::run_native(activity) {
         eprintln!("ExoAlight startup failed: {error}");
+        let _ = with_activity("Startup failed", |env, activity| {
+            env.call_method(activity, "startupFailed", "()V", &[])?;
+            Ok(())
+        });
     }
+}
+
+pub(crate) fn graphics_profile() -> (bool, bool, bool) {
+    // An unavailable platform report must never opt a phone into Vulkan.
+    let flags = with_activity("Cannot query graphics", |env, activity| {
+        env.call_method(activity, "graphicsProfile", "()I", &[])?
+            .i()
+    })
+    .unwrap_or(2 | 4);
+    (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0)
 }
 
 pub(crate) static SAFE_AREA: Mutex<[i32; 4]> = Mutex::new([0; 4]);
@@ -37,7 +52,6 @@ pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_safeArea(
 
 static ACTIVITY: Mutex<Option<(Arc<JavaVM>, GlobalRef)>> = Mutex::new(None);
 static KEEP_ALIVE: AtomicBool = AtomicBool::new(false);
-static STOP_TUNNEL: AtomicBool = AtomicBool::new(false);
 
 #[no_mangle]
 pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_bind(
@@ -58,22 +72,6 @@ pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_bind(
                 .map(|(vm, activity)| (Arc::new(vm), activity))
         };
     }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_org_exocore_exoalight_EditorActivity_keepAliveStopped(
-    _env: JNIEnv,
-    _activity: JObject,
-    explicit_stop: jni::sys::jboolean,
-) {
-    KEEP_ALIVE.store(false, Ordering::Release);
-    if explicit_stop != 0 {
-        STOP_TUNNEL.store(true, Ordering::Release);
-    }
-}
-
-pub(crate) fn take_tunnel_stop() -> bool {
-    STOP_TUNNEL.swap(false, Ordering::AcqRel)
 }
 
 pub(crate) fn keep_alive_active() -> bool {
@@ -100,10 +98,6 @@ pub(crate) fn with_activity<T>(
 }
 
 pub(crate) fn set_keep_alive(enabled: bool) -> Result<(), String> {
-    if enabled {
-        STOP_TUNNEL.store(false, Ordering::Release);
-    }
-    KEEP_ALIVE.store(enabled, Ordering::Release);
     let result = with_activity("Could not change MCP keep-alive", |env, activity| {
         env.call_method(
             activity,
@@ -155,16 +149,15 @@ pub(crate) fn latest_release() -> Result<String, String> {
     })
 }
 
-pub(crate) fn check_tunnel(url: &str, token: &str) -> Result<String, String> {
+pub(crate) fn check_tunnel(url: &str) -> Result<String, String> {
     with_activity("Could not reach the MCP tunnel", |env, activity| {
         let url = env.new_string(url)?;
-        let token = env.new_string(token)?;
         let body = env
             .call_method(
                 activity,
                 "checkTunnel",
-                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&url), JValue::Object(&token)],
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&url)],
             )?
             .l()?;
         let text: String = env.get_string(&JString::from(body))?.into();

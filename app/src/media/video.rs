@@ -191,7 +191,9 @@ fn collect(s: &EditorState, limit: u32) -> Result<Vec<Request>, String> {
             continue;
         };
         let Some(media) = s.project.media.iter().find(|m| {
-            m.id == clip.media_id && m.kind == MediaKind::Video && !m.uri.starts_with("data:image/")
+            m.id == clip.media_id
+                && (m.uri.starts_with("data:image/gif;")
+                    || m.kind == MediaKind::Video && !m.uri.starts_with("data:image/"))
         }) else {
             continue;
         };
@@ -207,7 +209,11 @@ fn collect(s: &EditorState, limit: u32) -> Result<Vec<Request>, String> {
         let speed = layer.speed.clamp(0.25, 4.);
         let time = crate::audio::source_elapsed(layer, s.playhead_sec);
         let start = clip.source_in_ms as f64 / 1000.;
-        let end = clip.source_out_ms.or(media.duration_ms).unwrap_or(0) as f64 / 1000.;
+        let end = if media.uri.starts_with("data:image/gif;") {
+            start + crate::audio::source_elapsed(layer, layer.end_sec)
+        } else {
+            clip.source_out_ms.or(media.duration_ms).unwrap_or(0) as f64 / 1000.
+        };
         if end <= start || !time.is_finite() {
             return Err("Video has an invalid source duration".into());
         }
@@ -263,7 +269,13 @@ impl Videos {
         s: &mut EditorState,
         exact: bool,
     ) -> Result<(), String> {
-        if self.active.is_empty() && !s.project.media.iter().any(|m| m.kind == MediaKind::Video) {
+        if self.active.is_empty()
+            && !s
+                .project
+                .media
+                .iter()
+                .any(|m| m.kind == MediaKind::Video || m.uri.starts_with("data:image/gif;"))
+        {
             return Ok(());
         }
         let limit = if exact {

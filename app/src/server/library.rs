@@ -18,7 +18,7 @@ pub(super) fn blank(p: &Project) -> bool {
             .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
 }
 
-pub(super) fn placeholder(p: &Project) -> bool {
+pub(crate) fn placeholder(p: &Project) -> bool {
     blank(p)
         && (p.metadata.get(DRAFT).is_some_and(|v| v == true)
             || p.id.starts_with("empty-") && p.title == "Untitled Project" && p.metadata.is_empty())
@@ -72,6 +72,39 @@ pub(crate) fn manage(a: &Value) -> Result<Value, String> {
         return Err("Choose one or more distinct projects".into());
     }
     let active = active_project()?;
+    if op == "delete_permanently" {
+        let [id] = ids.as_slice() else {
+            return Err("Permanently delete one trashed project at a time".into());
+        };
+        if a["confirm_id"].as_str() != Some(id.as_str()) {
+            return Err("Confirm permanent deletion with the same project ID in confirm_id".into());
+        }
+        let path = trash_path(id)?;
+        if active.id == *id || project_file_path(id)?.exists() || path == project_path() {
+            return Err("Only projects already in Trash can be permanently deleted".into());
+        }
+        // Re-read under the session lock. The request never supplies a path.
+        if load_project(&path)?.id != *id {
+            return Err("Trashed project ID mismatch".into());
+        }
+        let trash = projects_dir().join("Trash");
+        let parent = path.parent().ok_or("Invalid Trash entry")?;
+        if parent == trash {
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+        } else if parent.parent() == Some(trash.as_path())
+            && parent
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(&format!(" - {id}")))
+            && path.file_name().is_some_and(|n| n == "project.xml")
+        {
+            fs::remove_dir_all(parent).map_err(|e| e.to_string())?;
+        } else {
+            return Err("Invalid project folder in Trash".into());
+        }
+        live::changed(None, None, None);
+        sync_moves()?;
+        return list_projects();
+    }
     let restoring = op == "restore";
     let mut moves = vec![];
     let mut single = None;

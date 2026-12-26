@@ -2,19 +2,41 @@
 //! come from the project, never from a client-provided filesystem path.
 use super::*;
 use crate::export::Format;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 mod cache;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Destination {
+    Save,
+    UiPreview,
+    Transfer,
+}
+
+enum Output {
+    Saved(PathBuf),
+    Download(Download),
+}
+
+struct Download {
+    file: fs::File,
+    ext: &'static str,
+    size: u64,
+    // An out-of-order read of the final byte must not destroy an incomplete ZIP.
+    through: u64,
+}
 
 struct Ticket {
     id: String,
     progress: u8,
-    result: Option<Result<PathBuf, String>>,
+    result: Option<Result<Output, String>>,
     canceled: bool,
     reused: bool,
-    preview: bool,
+    destination: Destination,
     #[cfg(target_os = "android")]
     public: Option<PathBuf>,
 }
+static RELEASE_DOWNLOAD: Condvar = Condvar::new();
+const TRANSFER_LIMIT: u64 = 256 * 1024 * 1024;
 static JOBS: Mutex<Vec<Ticket>> = Mutex::new(Vec::new());
 
 pub(crate) fn available() -> Option<u64> {
@@ -153,24 +175,54 @@ fn progress(id: &str, fraction: f32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn cancel_service_jobs() {
+    if let Ok(mut jobs) = JOBS.lock() {
+        // Release temporary downloads and make active workers stop at their
+        // next progress check. The UI's exports are in a different process.
+        jobs.clear();
+        RELEASE_DOWNLOAD.notify_all();
+    }
+}
+
 pub(crate) fn cancel(id: &str) {
     if let Ok(mut jobs) = JOBS.lock() {
         if let Some(t) = jobs
             .iter_mut()
-            .find(|t| t.id == id && t.preview && t.result.is_none())
+            .find(|t| t.id == id && t.destination == Destination::UiPreview && t.result.is_none())
         {
             t.canceled = true;
         }
     }
 }
 
-fn render(p: Project, format: Format, id: &str, preview: bool) -> Result<PathBuf, String> {
+fn render(
+    p: Project,
+    format: Format,
+    id: &str,
+    destination: Destination,
+) -> Result<Output, String> {
+    let preview = destination == Destination::UiPreview;
+    let transfer = destination == Destination::Transfer;
     let ext = match format {
         Format::Project => "zip",
         Format::Mp4 => "mp4",
         Format::Gif => "gif",
         _ => return Err("Choose ZIP, Video or GIF".into()),
     };
+    if transfer && format == Format::Project {
+        // Android points TMPDIR at private app cache. Even a killed process leaves
+        // no named project archive. Write directly without a second ZIP in RAM.
+        let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+        let size = crate::archive::write_zip(&p, &mut file)?;
+        progress(id, 1.)?;
+        return Ok(Output::Download(Download {
+            file,
+            ext,
+            size,
+            through: 0,
+        }));
+    }
     let (dir, p, key) = if preview {
         let dir = cache::directory()?;
         let (p, key) = cache::prepare(p, ext)?;
@@ -184,9 +236,11 @@ fn render(p: Project, format: Format, id: &str, preview: bool) -> Result<PathBuf
             {
                 t.reused = true;
             }
-            return Ok(hit);
+            return Ok(Output::Saved(hit));
         }
         (dir, p, Some(key))
+    } else if transfer {
+        (env::temp_dir(), p, None)
     } else {
         (checked_dir("Exports")?, p, None)
     };
@@ -199,12 +253,35 @@ fn render(p: Project, format: Format, id: &str, preview: bool) -> Result<PathBuf
     if format == Format::Project {
         fs::write(&path, crate::archive::zip(&p)?).map_err(|e| e.to_string())?;
     } else {
-        crate::export::native::write_frames(p, format, &path, |fraction| progress(id, fraction))?;
+        let mut next_check = 0.;
+        crate::export::native::write_frames(p, format, &path, |fraction| {
+            if transfer && fraction >= next_check {
+                if fs::metadata(&path).is_ok_and(|m| m.len() > TRANSFER_LIMIT) {
+                    return Err("Preview exceeds 256 MiB. Reduce width.".into());
+                }
+                next_check = fraction + 0.01;
+            }
+            progress(id, fraction)
+        })?;
     }
     progress(id, 1.)?;
     let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
     if size == 0 {
         return Err("The export file is empty".into());
+    }
+    if transfer {
+        if size > TRANSFER_LIMIT {
+            return Err("Preview exceeds 256 MiB. Reduce width.".into());
+        }
+        let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+        // Keep only the open handle, never publish to Android media storage or Exports.
+        temp.close().map_err(|e| e.to_string())?;
+        return Ok(Output::Download(Download {
+            file,
+            ext,
+            size,
+            through: 0,
+        }));
     }
     let dest = if let Some(key) = key {
         dir.join(format!("{key}-{size}.{ext}"))
@@ -232,18 +309,30 @@ fn render(p: Project, format: Format, id: &str, preview: bool) -> Result<PathBuf
             ticket.public = Some(saved);
         }
     }
-    Ok(dest)
+    Ok(Output::Saved(dest))
 }
 
 pub(crate) fn submit_preview(p: Project, kind: &str) -> Result<Value, String> {
-    enqueue(p, kind, kind != "zip")
+    enqueue(
+        p,
+        kind,
+        if kind == "zip" {
+            Destination::Save
+        } else {
+            Destination::UiPreview
+        },
+    )
 }
 
 pub(crate) fn submit(p: Project, kind: &str) -> Result<Value, String> {
-    enqueue(p, kind, false)
+    enqueue(p, kind, Destination::Save)
 }
 
-fn enqueue(p: Project, kind: &str, preview: bool) -> Result<Value, String> {
+pub(super) fn transfer(p: Project, kind: &str) -> Result<Value, String> {
+    enqueue(p, kind, Destination::Transfer)
+}
+
+fn enqueue(p: Project, kind: &str, destination: Destination) -> Result<Value, String> {
     let fmt = match kind {
         "zip" => Format::Project,
         "mp4" => Format::Mp4,
@@ -261,19 +350,28 @@ fn enqueue(p: Project, kind: &str, preview: bool) -> Result<Value, String> {
     {
         return Err("Choose a smaller canvas or shorter export".into());
     }
-    let id = new_id("export");
+    let id = if destination == Destination::Transfer {
+        super::transfer::handle()?
+    } else {
+        new_id("export")
+    };
     let mut jobs = JOBS.lock().map_err(|_| "Export list unavailable")?;
     if jobs.iter().any(|j| j.result.is_none()) {
         return Err("An export is already running".into());
     }
+    if destination == Destination::Transfer {
+        jobs.retain(|t| t.destination != Destination::Transfer);
+        RELEASE_DOWNLOAD.notify_all();
+    }
     if jobs.len() >= 16 {
         jobs.remove(0);
+        RELEASE_DOWNLOAD.notify_all();
     }
     jobs.push(Ticket {
         id: id.clone(),
         progress: 0,
         result: None,
-        preview,
+        destination,
         reused: false,
         canceled: false,
         #[cfg(target_os = "android")]
@@ -283,10 +381,25 @@ fn enqueue(p: Project, kind: &str, preview: bool) -> Result<Value, String> {
     if let Err(e) = thread::Builder::new()
         .name("exo-export".into())
         .spawn(move || {
-            let result = render(p, fmt, &work, preview);
+            let result = render(p, fmt, &work, destination);
             if let Ok(mut jobs) = JOBS.lock() {
                 if let Some(t) = jobs.iter_mut().find(|t| t.id == work) {
+                    if t.canceled && destination == Destination::Transfer {
+                        jobs.retain(|t| t.id != work);
+                        return;
+                    }
+                    let downloadable = matches!(result, Ok(Output::Download(..)));
                     t.result = Some(result);
+                    if downloadable {
+                        // Reuse this worker for expiry. Discard and replacement wake it early.
+                        if let Ok((mut jobs, _)) = RELEASE_DOWNLOAD.wait_timeout_while(
+                            jobs,
+                            std::time::Duration::from_secs(900),
+                            |all| all.iter().any(|t| t.id == work),
+                        ) {
+                            jobs.retain(|t| t.id != work);
+                        }
+                    }
                 }
             }
         })
@@ -303,7 +416,8 @@ pub(crate) fn status(id: &str) -> Result<Value, String> {
         .find(|t| t.id == id)
         .ok_or("This export is no longer available")?;
     match &t.result {
-        Some(Ok(path)) => {
+        Some(Ok(Output::Download(..))) => Err("Use MCP export_status".into()),
+        Some(Ok(Output::Saved(path))) => {
             #[cfg(target_os = "android")]
             let display = t.public.as_ref().unwrap_or(path);
             #[cfg(not(target_os = "android"))]
@@ -316,6 +430,84 @@ pub(crate) fn status(id: &str) -> Result<Value, String> {
         None => Ok(json!({"id":id,"progress":t.progress})),
     }
 }
+pub(super) fn download(action: &str, args: &Value) -> Result<Value, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::{Seek, SeekFrom};
+    let id = args["id"].as_str().ok_or("Missing export id")?;
+    let mut jobs = JOBS.lock().map_err(|_| "Export list unavailable")?;
+    let Some(t) = jobs
+        .iter_mut()
+        .find(|j| j.id == id && j.destination == Destination::Transfer)
+    else {
+        // Older clients always discard in a finally block, including after EOF.
+        if action == "export_discard" {
+            return Ok(json!({"discarded":false}));
+        }
+        return Err("Unknown or expired preview".into());
+    };
+    if action == "export_discard" {
+        if t.result.is_none() {
+            t.canceled = true;
+        } else {
+            jobs.retain(|t| t.id != id);
+            RELEASE_DOWNLOAD.notify_all();
+        }
+        return Ok(json!({"discarded":true}));
+    }
+    match &mut t.result {
+        Some(Ok(Output::Download(Download {
+            file,
+            ext,
+            size,
+            through,
+        }))) => {
+            if action == "export_status" {
+                return Ok(
+                    json!({"id":id, "progress":100, "format":ext, "bytes":size, "temporary":true,"next_offset":through}),
+                );
+            }
+            let offset = args["offset"].as_u64().unwrap_or_default();
+            if *ext == "zip" && offset > *through {
+                return Err(format!(
+                    "Read ZIP chunks in order. Next offset is {through}"
+                ));
+            }
+            if offset >= *size {
+                return Err("Offset outside preview".into());
+            }
+            let count = args["length"]
+                .as_u64()
+                .unwrap_or(192 * 1024)
+                .min(super::transfer::CHUNK as u64)
+                .min(*size - offset);
+            if count == 0 {
+                return Err("Download length must be positive".into());
+            }
+            let mut bytes = vec![0; count as usize];
+            file.seek(SeekFrom::Start(offset))
+                .and_then(|_| file.read_exact(&mut bytes))
+                .map_err(|_| "Could not read preview")?;
+            let next = offset + count;
+            let total = *size;
+            *through = (*through).max(next);
+            let released = *ext == "zip" && next == total;
+            if released {
+                jobs.retain(|t| t.id != id);
+                RELEASE_DOWNLOAD.notify_all();
+            }
+            drop(jobs);
+            Ok(
+                json!({"offset":offset,"next_offset":next,"bytes":total,"eof":next==total,"released":released,
+                "data_base64":STANDARD.encode(bytes)}),
+            )
+        }
+        None if action == "export_status" => Ok(json!({"id":id,"progress":t.progress})),
+        None => Err("Preview is still rendering. Poll export_status.".into()),
+        Some(Err(e)) => Err(e.clone()),
+        _ => Err("Unavailable preview".into()),
+    }
+}
+
 pub(super) fn request(
     stream: &mut impl Write,
     method: &str,
@@ -334,7 +526,10 @@ pub(super) fn request(
                     .as_ref()?
                     .as_ref()
                     .ok()
-                    .cloned()
+                    .and_then(|out| match out {
+                        Output::Saved(p) => Some(p.clone()),
+                        Output::Download(..) => None,
+                    })
             });
             if let Some(p) = found.filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file())) {
                 let mut file = fs::File::open(&p)?;

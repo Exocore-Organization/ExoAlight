@@ -1,10 +1,12 @@
 //! Read only the ISO-BMFF headers needed for a picker's composition settings.
 //! Pixel data is decoded by FFmpeg, never loaded as a sequence.
 #[derive(Debug)]
-pub(super) struct Info {
+pub(crate) struct Info {
     pub size: [u32; 2],
     pub duration_ms: u64,
     pub picture_ms: u64,
+    #[cfg(target_os = "android")]
+    pub constant_fps: f64,
     pub fps: Option<f32>,
     pub has_audio: bool,
 }
@@ -57,7 +59,7 @@ fn milliseconds(scale: u32, duration: u64) -> Option<u64> {
     u64::try_from(millis.max(1)).ok()
 }
 
-pub(super) fn probe(data: &[u8]) -> Result<Info, String> {
+pub(crate) fn probe(data: &[u8]) -> Result<Info, String> {
     const INVALID: &str = "Invalid MP4 headers. Choose a complete, local video.";
     let moov = child(data, b"moov").ok_or(INVALID)?;
     if child(data, b"ftyp").is_none() || child(data, b"mdat").is_none_or(|m| m.is_empty()) {
@@ -132,9 +134,24 @@ pub(super) fn probe(data: &[u8]) -> Result<Info, String> {
             }
         }
         super::validate_dimensions(size[0], size[1])?;
-        video = Some((size, duration_ms, fps));
+        // Android can batch indexed reads only when the timestamps are uniform.
+        // Keep timestamp lookup for variable-rate recordings and edited starts.
+        let uniform = child(stbl, b"stts")
+            .filter(|v| word(v, 4) == Some(1) && word(v, 8) == samples)
+            .and_then(|v| word(v, 12))
+            .filter(|&delta| {
+                delta != 0
+                    && child(track, b"edts").is_none()
+                    && word(tkhd, matrix) == Some(65536)
+                    && word(tkhd, matrix + 16) == Some(65536)
+            })
+            .map(|delta| f64::from(scale) / f64::from(delta))
+            .filter(|fps| (1.0..=240.0).contains(fps))
+            .unwrap_or_default();
+        video = Some((size, duration_ms, fps, uniform));
     }
-    let (size, picture_ms, fps) = video.ok_or("No video track in this MP4. Try Add → Audio.")?;
+    let (size, picture_ms, fps, _uniform) =
+        video.ok_or("No video track in this MP4. Try Add → Audio.")?;
     // tkhd is only the picture span. A final AAC packet can end after it.
     // Keep the complete movie and let the preview hold the last picture.
     let duration_ms = milliseconds(movie_scale, movie_duration)
@@ -145,6 +162,8 @@ pub(super) fn probe(data: &[u8]) -> Result<Info, String> {
         size,
         duration_ms,
         picture_ms,
+        #[cfg(target_os = "android")]
+        constant_fps: _uniform,
         fps,
         has_audio,
     })

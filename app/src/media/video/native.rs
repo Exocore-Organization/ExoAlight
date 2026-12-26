@@ -41,6 +41,29 @@ impl File {
     }
 }
 
+#[path = "looping.rs"]
+mod looping;
+
+enum Movie {
+    Stream(Stream),
+    Gif(looping::Animation),
+}
+impl Movie {
+    fn open(src: &Input) -> Result<Self, String> {
+        if let Some(data) = src.uri.strip_prefix("data:image/gif;base64,") {
+            return looping::Animation::new(crate::media::raw(data)?, src.size, src.fps)
+                .map(Self::Gif);
+        }
+        Stream::new(src).map(Self::Stream)
+    }
+    fn read(&mut self, frame: u64) -> Result<egui::ColorImage, String> {
+        match self {
+            Self::Stream(s) => s.read(frame),
+            Self::Gif(g) => g.read(frame),
+        }
+    }
+}
+
 struct Stream {
     file: File,
     pipe: Option<Pipe>,
@@ -49,6 +72,8 @@ struct Stream {
     next: u64,
     fps: f64,
     picture_last: u64,
+    #[cfg(target_os = "android")]
+    constant_fps: f64,
 }
 
 impl Stream {
@@ -59,7 +84,11 @@ impl Stream {
             self.pipe = Some(if path.extension().is_some_and(|ext| ext == "gif") {
                 Pipe::Gif(Box::new(animation::Reader::open(path, self.size)?))
             } else {
-                Pipe::Video(crate::android::movie::Movie::reader(path, self.size)?)
+                Pipe::Video(crate::android::movie::Movie::reader(
+                    path,
+                    self.size,
+                    self.constant_fps,
+                )?)
             });
         }
         let at = (frame.min(self.picture_last) as f64 * 1_000_000. / self.fps).round() as i64;
@@ -90,6 +119,8 @@ impl Stream {
             #[cfg(not(target_os = "android"))]
             next: 0,
             fps: src.fps,
+            #[cfg(target_os = "android")]
+            constant_fps: info.constant_fps,
             picture_last: ((info.picture_ms as f64 * src.fps / 1000.).ceil() as u64)
                 .saturating_sub(1),
         })
@@ -182,7 +213,7 @@ struct Worker {
 
 impl Worker {
     fn new(
-        open: impl FnOnce() -> Result<Stream, String> + Send + 'static,
+        open: impl FnOnce() -> Result<Movie, String> + Send + 'static,
         ctx: egui::Context,
     ) -> Result<Self, String> {
         let (tx, requests) = mpsc::sync_channel(1);
@@ -199,11 +230,13 @@ impl Worker {
                     }
                 };
                 loop {
-                    let frame = if stream.pipe.is_some() {
+                    let frame = if matches!(&stream, Movie::Stream(s) if s.pipe.is_some()) {
                         match requests.recv_timeout(Duration::from_secs(3)) {
                             Ok(frame) => frame,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
-                                stream.pipe = None;
+                                if let Movie::Stream(s) = &mut stream {
+                                    s.pipe = None;
+                                }
                                 continue;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -233,7 +266,7 @@ impl Worker {
 }
 
 enum Source {
-    Direct(Stream),
+    Direct(Movie),
     Async(Worker),
 }
 pub(crate) struct Decoder {
@@ -243,10 +276,10 @@ pub(crate) struct Decoder {
 impl Decoder {
     pub(super) fn new(src: &Input, ctx: &egui::Context, exact: bool) -> Result<Self, String> {
         let source = if exact {
-            Source::Direct(Stream::new(src)?)
+            Source::Direct(Movie::open(src)?)
         } else {
             let src = src.clone();
-            Source::Async(Worker::new(move || Stream::new(&src), ctx.clone())?)
+            Source::Async(Worker::new(move || Movie::open(&src), ctx.clone())?)
         };
         Ok(Self {
             source,
@@ -264,15 +297,17 @@ impl Decoder {
     ) -> Result<Self, String> {
         let worker = Worker::new(
             move || {
-                Ok(Stream {
+                Ok(Movie::Stream(Stream {
                     file: File::Render(path),
                     pipe: None,
                     size,
                     #[cfg(not(target_os = "android"))]
                     next: 0,
                     fps,
+                    #[cfg(target_os = "android")]
+                    constant_fps: 0.,
                     picture_last: ((duration * fps).ceil() as u64).saturating_sub(1),
-                })
+                }))
             },
             ctx.clone(),
         )?;
@@ -295,7 +330,7 @@ impl Decoder {
         seconds: f64,
         fps: f64,
         playing: bool,
-        speed: f32,
+        _speed: f32,
     ) -> Result<Option<egui::ColorImage>, String> {
         let frame = (seconds * fps + 0.0001).floor() as u64;
         match &mut self.source {
@@ -315,15 +350,12 @@ impl Decoder {
                         let (n, img) = result?;
                         // Present progress toward a moving scrub target. At rest,
                         // keep requesting until the exact frame arrives.
-                        let closer = !playing
-                            && self
-                                .current
-                                .is_some_and(|old| n.abs_diff(frame) < old.abs_diff(frame));
-                        if playing
-                            && (n as f64 - frame as f64).abs() <= fps * 0.25 * f64::from(speed)
-                            || closer
-                            || n == frame
-                            || self.current.is_none()
+                        // A slow Android seek may take longer than 250 ms. Never
+                        // discard a newer picture solely because playback advanced.
+                        if n == frame
+                            || self.current.is_none_or(|old| {
+                                n.abs_diff(frame) < old.abs_diff(frame) && (!playing || n <= frame)
+                            })
                         {
                             self.current = Some(n);
                             image = Some(img);
@@ -345,4 +377,35 @@ impl Decoder {
             }
         }
     }
+}
+
+#[test]
+fn slow_decoder_keeps_moving_and_catches_up_after_a_seek() {
+    let (tx, requests) = mpsc::sync_channel(1);
+    let (answers, rx) = mpsc::sync_channel(1);
+    let mut decoder = Decoder {
+        source: Source::Async(Worker {
+            tx,
+            rx,
+            pending: true,
+        }),
+        current: Some(0),
+    };
+    let answer = |frame| {
+        answers
+            .send(Ok((
+                frame,
+                egui::ColorImage::filled([1, 1], egui::Color32::RED),
+            )))
+            .unwrap()
+    };
+    answer(1);
+    assert!(decoder.frame_at(1., 30., true, 1.).unwrap().is_some());
+    assert_eq!(requests.recv().unwrap(), 30);
+    answer(30);
+    assert!(decoder.frame_at(0., 30., false, 1.).unwrap().is_none());
+    assert_eq!(requests.recv().unwrap(), 0);
+    answer(0);
+    assert!(decoder.frame_at(0., 30., false, 1.).unwrap().is_some());
+    assert_eq!(decoder.current, Some(0));
 }
