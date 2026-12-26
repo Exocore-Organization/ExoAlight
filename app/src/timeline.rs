@@ -349,7 +349,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     } else {
         ((center_width - 112.0) / 3.0).clamp(0.0, 14.0)
     };
-    let controls_width = button_size * 4.0 + button_gap * 3.0;
+    let controls_width = button_size * 6.0 + button_gap * 5.0;
     let controls_left = if mobile {
         panel.center().x - controls_width * 0.5
     } else {
@@ -370,13 +370,17 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
             Vec2::new(button_size, if mobile { 30.0 } else { 26.0 }),
         )
     };
-    if widgets::transport_button(ui, control_rect(0.0), Icon::Start, 15.0, false, "Start").clicked()
+    if widgets::transport_button(ui, control_rect(0.0), Icon::Next(false), 15.0, false, "Prev keyframe / marker").clicked()
+    {
+        state.goto_prev_key_or_marker();
+    }
+    if widgets::transport_button(ui, control_rect(1.0), Icon::Start, 15.0, false, "Start").clicked()
     {
         state.seek(0.0);
     }
     if widgets::transport_button(
         ui,
-        control_rect(1.0),
+        control_rect(2.0),
         if state.playing {
             Icon::Pause
         } else {
@@ -390,12 +394,16 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     {
         state.playing = !state.playing;
     }
-    if widgets::transport_button(ui, control_rect(2.0), Icon::End, 15.0, false, "End").clicked() {
+    if widgets::transport_button(ui, control_rect(3.0), Icon::End, 15.0, false, "End").clicked() {
         state.seek(state.duration_sec);
+    }
+    if widgets::transport_button(ui, control_rect(4.0), Icon::Next(true), 15.0, false, "Next keyframe / marker").clicked()
+    {
+        state.goto_next_key_or_marker();
     }
     if widgets::transport_button(
         ui,
-        control_rect(3.0),
+        control_rect(5.0),
         Icon::Bookmark,
         14.0,
         false,

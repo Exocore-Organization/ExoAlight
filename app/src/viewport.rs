@@ -60,17 +60,51 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     let p = ui.painter_at(stage);
 
+    // Live motion blur (visible when enabled): sample a few subframes.
+    let mb_samples = if state.motion_blur_samples > 1 {
+        (state.motion_blur_samples as usize).min(3)
+    } else {
+        1
+    };
+    if mb_samples <= 1 {
+        let rig = crate::rig::Frame::preview(state);
+        draw_layer_tree(
+            &p,
+            stage,
+            &state.layers,
+            state.playhead_sec,
+            false,
+            &state.image_previews,
+            &rig,
+            state.effective_preview_scale(),
+        );
+    } else {
+        let base = state.playhead_sec;
+        let dt = 0.5 / state.fps().max(1.);
+        let saved_layers = state.layers.clone();
+        let saved_playhead = state.playhead_sec;
+        let alpha = 1.0 / mb_samples as f32;
+        for i in 0..mb_samples {
+            let t = (base - dt * 0.5 + dt * (i as f32 + 0.5) / mb_samples as f32).max(0.0);
+            state.seek(t);
+            let rig = crate::rig::Frame::preview(state);
+            let mut gp = p.clone();
+            gp.multiply_opacity(alpha);
+            draw_layer_tree(
+                &gp,
+                stage,
+                &state.layers,
+                state.playhead_sec,
+                false,
+                &state.image_previews,
+                &rig,
+                state.effective_preview_scale(),
+            );
+        }
+        state.layers = saved_layers;
+        state.playhead_sec = saved_playhead;
+    }
     let rig = crate::rig::Frame::preview(state);
-    draw_layer_tree(
-        &p,
-        stage,
-        &state.layers,
-        state.playhead_sec,
-        false,
-        &state.image_previews,
-        &rig,
-        state.effective_preview_scale(),
-    );
 
     let drawing_mode = state.tab == crate::state::InspectorTab::Drawing;
     let drawing_target = drawing_mode
@@ -1508,6 +1542,40 @@ fn update_viewport_drag(
                     rotation = (rotation / 15.0).round() * 15.0;
                 }
                 layer.rotation = rotation.rem_euclid(360.0);
+            }
+        }
+        // Auto-keyframe: record transform changes at playhead.
+        {
+            let channels: &[crate::animation::Channel] = match drag.kind {
+                ViewportGestureKind::Move => &[crate::animation::Channel::X, crate::animation::Channel::Y],
+                ViewportGestureKind::Resize { .. } => &[crate::animation::Channel::Scale, crate::animation::Channel::X, crate::animation::Channel::Y],
+                ViewportGestureKind::Rotate => &[crate::animation::Channel::Rotation],
+            };
+            let has_any = !layer.transform_keyframes.is_empty();
+            for &ch in channels {
+                let exists = layer.transform_keyframes.iter().any(|k| (k.time_sec - time).abs() < tolerance && (k.channel == ch || k.channel == crate::animation::Channel::All));
+                // If no keyframes exist yet, create the first one at playhead so the move is recorded.
+                // If keyframes exist, auto-add/update at playhead for this channel.
+                if !exists && (has_any || time > tolerance) {
+                    layer.transform_keyframes.push(crate::state::TransformKeyframe {
+                        time_sec: time,
+                        channel: ch,
+                        curve: None,
+                        shape: layer.shape.clone(),
+                        position: layer.position,
+                        z: layer.z,
+                        scale: layer.scale,
+                        rotation: layer.rotation,
+                        rotation_x: layer.rotation_x,
+                        rotation_y: layer.rotation_y,
+                        skew_x: layer.skew_x,
+                        skew_y: layer.skew_y,
+                        aspect_lock: layer.aspect_lock,
+                    });
+                }
+            }
+            if !layer.transform_keyframes.is_empty() {
+                layer.transform_keyframes.sort_by(|l,r| l.time_sec.total_cmp(&r.time_sec));
             }
         }
         layer.update_pose_keys(time, tolerance);

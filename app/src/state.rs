@@ -2645,6 +2645,53 @@ impl EditorState {
         self.status = Some("Marker added at playhead".into());
     }
 
+    fn keyframe_times(&self) -> Vec<f32> {
+        let mut times = Vec::new();
+        let fps = self.fps().max(1.);
+        if let Some(layer) = self.selected() {
+            fn collect(layer: &crate::state::Layer, out: &mut Vec<f32>, fps: f32) {
+                for k in &layer.transform_keyframes { out.push(k.time_sec); }
+                for k in &layer.color_keyframes { out.push(k.time_sec); }
+                for k in &layer.volume_keyframes { out.push(k.time_sec); }
+                for e in &layer.effects {
+                    for (_prop, keys) in &e.keyframes {
+                        for k in keys { out.push(k.frame as f32 / fps); }
+                    }
+                }
+                for c in &layer.children { collect(c, out, fps); }
+            }
+            collect(layer, &mut times, fps);
+        }
+        for &m in &self.markers { times.push(m); }
+        times.sort_by(|a, b| a.total_cmp(b));
+        times.dedup_by(|a, b| (*a - *b).abs() < 0.5 / fps);
+        times
+    }
+
+    pub fn goto_prev_key_or_marker(&mut self) {
+        let now = self.playhead_sec;
+        let eps = 0.5 / self.fps().max(1.);
+        let times = self.keyframe_times();
+        if let Some(t) = times.into_iter().rev().find(|&t| t < now - eps) {
+            self.seek(t);
+            self.status = Some("Previous keyframe/marker".into());
+        } else {
+            self.seek(0.0);
+        }
+    }
+
+    pub fn goto_next_key_or_marker(&mut self) {
+        let now = self.playhead_sec;
+        let eps = 0.5 / self.fps().max(1.);
+        let times = self.keyframe_times();
+        if let Some(t) = times.into_iter().find(|t| *t > now + eps) {
+            self.seek(t);
+            self.status = Some("Next keyframe/marker".into());
+        } else {
+            self.seek(self.duration_sec);
+        }
+    }
+
     pub fn split_at_playhead(&mut self) {
         let Some(index) = self
             .active_layers()

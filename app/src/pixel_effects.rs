@@ -2,7 +2,7 @@
 //! use the same projection, texture coordinates, light and clip-relative time.
 use crate::{
     motion_effects as fx,
-    state::{FillMode, Layer, LayerKind},
+    state::{Layer, LayerKind},
 };
 use eframe::egui::{self, ColorImage, TextureId};
 use exoalight_shared::project::Effect;
@@ -214,15 +214,7 @@ pub fn needed(layer: &Layer) -> bool {
     layer.effects.iter().any(|e| {
         e.enabled
             && e.strength > 0.
-            && match fx::key(e) {
-                "pyramid" | "flip" | "bumpmap" => true,
-                "brightnesscontrast" => {
-                    layer.kind == LayerKind::Media
-                        || layer.fill_mode != FillMode::Solid
-                        || layer.kind == LayerKind::Drawing
-                }
-                _ => false,
-            }
+            && matches!(fx::key(e), "pyramid" | "flip" | "bumpmap" | "brightnesscontrast")
     })
 }
 
@@ -235,11 +227,7 @@ pub fn process(src: &mut RgbaImage, layer: &Layer, frame: f32) {
         let next = match fx::key(e) {
             "pyramid" | "flip" => project(src, e, frame),
             "bumpmap" => bump(src, e, frame),
-            "brightnesscontrast"
-                if layer.kind == LayerKind::Media
-                    || layer.fill_mode != FillMode::Solid
-                    || layer.kind == LayerKind::Drawing =>
-            {
+            "brightnesscontrast" => {
                 let b = fx::value(e, "brightness", frame, 0.1);
                 let c = fx::value(e, "contrast", frame, 0.3);
                 let keep = fx::value(e, "style", frame, 0.) > 0.;
